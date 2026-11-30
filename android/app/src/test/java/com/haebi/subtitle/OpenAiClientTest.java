@@ -249,13 +249,16 @@ public class OpenAiClientTest {
         assertEquals(1, requests.get());
     }
 
-    @Test public void multipartIncludesTimestampSettingsAndAudioBytes() throws Exception {
+    @Test public void transcriptionRetryKeepsMultipartTimestampSettingsAndAudioBytes() throws Exception {
         Path file = Files.createTempFile("subtitle-api-test", ".m4a");
         try {
             Files.write(file, "test-audio-content".getBytes(StandardCharsets.UTF_8));
             StubConnection connection = new StubConnection(200, "{\"text\":\"hello\"}".getBytes(StandardCharsets.UTF_8));
-            OpenAiClient api = new OpenAiClient("test-key", new OpenAiClient.Cancellation(), path -> connection);
+            AtomicInteger calls = new AtomicInteger();
+            OpenAiClient api = new OpenAiClient("test-key", new OpenAiClient.Cancellation(), path ->
+                calls.incrementAndGet() == 1 ? new StubConnection(504, new byte[0]) : connection);
             assertEquals("hello", api.transcribe(file.toFile(), new JSONObject().put("sourceLanguage", "ko")).getString("text"));
+            assertEquals(2, calls.get());
             String uploaded = connection.upload.toString(StandardCharsets.UTF_8.name());
             assertTrue(uploaded.contains("name=\"model\"\r\n\r\nwhisper-1"));
             assertTrue(uploaded.contains("name=\"timestamp_granularities[]\"\r\n\r\nword"));
@@ -294,12 +297,27 @@ public class OpenAiClientTest {
         assertFalse(OpenAiClient.isRetryable(error));
         assertFalse(error.toString().contains("fixture-private-key"));
         assertEquals(1, calls.get());
-        OpenAiClient timeout = new OpenAiClient("test-key", new OpenAiClient.Cancellation(), path -> {
-            calls.incrementAndGet(); return new StubConnection(408, new byte[0]);
-        });
-        assertEquals("request_uncertain", OpenAiClient.failureCode(assertThrows(IOException.class,
-            () -> timeout.translate(new JSONArray(), new JSONObject()))));
-        assertEquals(2, calls.get());
+    }
+
+    @Test public void gatewayAndInvalidRelayResponsesNeverReplayPaidTranslation() throws Exception {
+        int[] statuses = {408, 500, 502, 502, 504};
+        String[] codes = {"request_timeout", "server_error", "invalid_upstream_response", "upstream_unavailable", "request_timeout"};
+        for (int i = 0; i < statuses.length; i++) {
+            int status = statuses[i];
+            byte[] body = new JSONObject().put("error", new JSONObject().put("code", codes[i]))
+                .toString().getBytes(StandardCharsets.UTF_8);
+            AtomicInteger calls = new AtomicInteger();
+            OpenAiClient api = new OpenAiClient(CloudAccess.relay("https://relay.subtitle.com", "fixture_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+                new OpenAiClient.Cancellation(), path -> {
+                    calls.incrementAndGet();
+                    return new StubConnection(status, body);
+                });
+
+            IOException error = assertThrows(IOException.class, () -> api.translate(new JSONArray(), new JSONObject()));
+            assertEquals("request_uncertain", OpenAiClient.failureCode(error));
+            assertFalse(OpenAiClient.isRetryable(error));
+            assertEquals(1, calls.get());
+        }
     }
 
     private static class StubConnection extends HttpURLConnection {

@@ -178,6 +178,11 @@ export async function handleProxyRequest(request, env, options = {}) {
   if (upstreamContentType) {
     responseHeaders.set('Content-Type', upstreamContentType);
   }
+  const retryAfter = upstream.headers.get('Retry-After');
+  if (retryAfter !== null) {
+    responseHeaders.set('Retry-After', retryAfter);
+    responseHeaders.set('Access-Control-Expose-Headers', 'Retry-After');
+  }
 
   return new Response(upstreamBody, {
     status: upstream.status,

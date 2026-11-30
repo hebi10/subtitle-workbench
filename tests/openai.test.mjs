@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { formatSrt } from '../src/core.js';
 import { extractResponseText, requestTranscription, translateSubtitles } from '../src/openai.js';
+import { handleProxyRequest } from '../worker/openai-proxy-worker.js';
 
 test('extractResponseText reads output_text from Responses API payloads', () => {
   assert.equal(extractResponseText({ output_text: '[{"id":0,"translated":"hello"}]' }), '[{"id":0,"translated":"hello"}]');
@@ -523,7 +524,7 @@ test('requestTranscription rejects an empty Worker URL before fetch', async () =
   }
 });
 
-test('translateSubtitles falls back from batch to 5 items and then single items without stopping', async () => {
+test('translateSubtitles preserves a malformed batch for manual recovery without resending it', async () => {
   const originalFetch = globalThis.fetch;
   const requestSizes = [];
 
@@ -572,14 +573,14 @@ test('translateSubtitles falls back from batch to 5 items and then single items 
       },
     });
 
-    assert.deepEqual(requestSizes, [6, 5, 1, 1, 1, 1, 1, 1]);
+    assert.deepEqual(requestSizes, [6]);
     assert.deepEqual(
       subtitles.map((subtitle) => subtitle.status),
-      ['translated', 'translated', 'failed', 'translated', 'translated', 'translated'],
+      ['failed', 'failed', 'failed', 'failed', 'failed', 'failed'],
     );
     assert.equal(subtitles[2].translated, '[번역 실패]');
     assert.match(subtitles[2].translationError, /did not include translations/);
-    assert.equal(subtitles[5].translated, 'ko:six');
+    assert.equal(subtitles[5].original, 'six');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -697,7 +698,7 @@ for (const failure of ['rate-limit', 'server']) {
   });
 }
 
-test('transcription recovers from a transient error using bounded backoff', async (t) => {
+test('transcription still retries explicit gateway errors using bounded backoff', async (t) => {
   let calls = 0;
   const delays = [];
   t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
@@ -708,7 +709,7 @@ test('transcription recovers from a transient error using bounded backoff', asyn
   t.mock.method(globalThis, 'fetch', async () => {
     calls += 1;
     return calls === 1
-      ? new Response('temporary', { status: 503, headers: { 'Retry-After': '2' } })
+      ? new Response('temporary', { status: 504, headers: { 'Retry-After': '2' } })
       : new Response(JSON.stringify({ text: 'recovered' }));
   });
   assert.deepEqual(await requestTranscription({
@@ -813,6 +814,25 @@ test('incomplete and refused responses cannot mark a subtitle translated', async
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test('a batch with no usable translation does not automatically repeat each subtitle', async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return Response.json({
+      status: 'completed',
+      output_text: JSON.stringify({ translations: [{ id: 99, translated: 'invalid ID' }] }),
+    });
+  });
+
+  const result = await translateSubtitles({
+    subtitles: [{ original: 'one' }, { original: 'two' }],
+    settings: { apiKey: 'fixture-key' },
+  });
+
+  assert.deepEqual(result.map(cue => cue.status), ['failed', 'failed']);
+  assert.equal(calls, 1);
+});
+
 test('completed translation checkpoints survive a later failed batch and resume only remaining IDs', async (t) => {
   const source = ['one', 'two', 'three'].map((original, index) => ({ original, start: index, end: index + 1, translated: '' }));
   const checkpoint = source.map(cue => ({ ...cue }));
@@ -867,5 +887,47 @@ test('ambiguous network failures, exhausted quota and long Retry-After do not re
       });
       assert.equal(calls, 1);
     } finally { mock.mock.restore(); }
+  }
+});
+
+test('Worker-backed translation stops after a long rate-limit wait or uncertain gateway result', async (t) => {
+  const origin = 'https://app.example';
+  const fixtures = [
+    { status: 408, body: { error: 'Upstream request timed out.' } },
+    { status: 429, body: { error: { code: 'rate_limit_exceeded' } }, headers: { 'Retry-After': '120' } },
+    { status: 500, body: { error: 'Upstream request failed.' } },
+    { status: 502, body: { error: 'Upstream request failed.' } },
+    { status: 504, body: { error: 'Upstream request timed out.' } },
+  ];
+
+  for (const { status, body, headers } of fixtures) {
+    let calls = 0;
+    const mock = t.mock.method(globalThis, 'fetch', async (url, options) => {
+      const requestHeaders = new Headers(options.headers);
+      requestHeaders.set('Origin', origin);
+      return handleProxyRequest(new Request(url, { ...options, headers: requestHeaders }), {
+        ALLOWED_ORIGINS: origin,
+      }, {
+        fetchImpl: async () => {
+          calls++;
+          return Response.json(body, { status, headers });
+        },
+      });
+    });
+
+    try {
+      await assert.rejects(translateSubtitles({
+        subtitles: [{ original: 'one' }],
+        settings: { apiKey: 'fixture-key', connectionMode: 'worker', proxyUrl: 'https://worker.example' },
+      }), (error) => {
+        assert.equal(error.status, status);
+        if (status === 429) assert.equal(error.retryAfterMs, 120000);
+        else assert.equal(error.retryable, false);
+        return true;
+      });
+      assert.equal(calls, 1);
+    } finally {
+      mock.mock.restore();
+    }
   }
 });

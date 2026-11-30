@@ -9,16 +9,18 @@ import test from 'node:test';
 const require = createRequire(import.meta.url);
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
+async function serveWorkspaceApp(req, res) {
+  const uri = new URL(req.url, 'http://localhost').pathname;
+  const file = uri === '/' ? 'index.html' : uri.slice(1);
+  if (!/^(?:index\.html|styles\.css|favicon\.ico|favicon\.png|apple-touch-icon\.png|assets\/brand\/editorial-mark-white\.png|src\/[a-z0-9-]+\.js)$/.test(file)) { res.writeHead(404).end(); return; }
+  try {
+    res.setHeader('Content-Type', ({ '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.html': 'text/html' })[extname(file)] || 'application/octet-stream');
+    res.end(await readFile(join(root, file)));
+  } catch { res.writeHead(404).end(); }
+}
+
 test('SW-FIX-06 real IndexedDB opt-in, edit reload, stale tab protection and deletion', { skip: !process.env.PLAYWRIGHT_MODULE }, async () => {
-  const server = createServer(async (req, res) => {
-    const uri = new URL(req.url, 'http://localhost').pathname;
-    const file = uri === '/' ? 'index.html' : uri.slice(1);
-    if (!/^(?:index\.html|styles\.css|favicon\.ico|favicon\.png|apple-touch-icon\.png|assets\/brand\/editorial-mark-white\.png|src\/[a-z0-9-]+\.js)$/.test(file)) { res.writeHead(404).end(); return; }
-    try {
-      res.setHeader('Content-Type', ({ '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.html': 'text/html' })[extname(file)] || 'application/octet-stream');
-      res.end(await readFile(join(root, file)));
-    } catch { res.writeHead(404).end(); }
-  });
+  const server = createServer(serveWorkspaceApp);
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
   let browser;
@@ -75,11 +77,10 @@ test('SW-FIX-06 real IndexedDB opt-in, edit reload, stale tab protection and del
 });
 
 test('SW-FIX-06 real IndexedDB restores partial paid checkpoints and rejects conflicting writes', { skip: !process.env.PLAYWRIGHT_MODULE }, async () => {
-  const server = createServer(async (req, res) => {
-    if (req.url === '/src/workspace-storage.js') {
-      res.setHeader('Content-Type', 'text/javascript');
-      res.end(await readFile(join(root, 'src/workspace-storage.js')));
-    } else { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Local storage fixture</title>'); }
+  const server = createServer((req, res) => {
+    if (req.url !== '/fixture') return serveWorkspaceApp(req, res);
+    res.setHeader('Content-Type', 'text/html');
+    res.end('<!doctype html><title>Local storage fixture</title>');
   });
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
@@ -87,7 +88,10 @@ test('SW-FIX-06 real IndexedDB restores partial paid checkpoints and rejects con
   try {
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage();
-    await page.goto('http://127.0.0.1:' + server.address().port);
+    let externalRequests = 0;
+    await page.route('https://**/*', route => { externalRequests++; return route.abort(); });
+    const url = 'http://127.0.0.1:' + server.address().port;
+    await page.goto(url + '/fixture');
     const result = await page.evaluate(async () => {
       const m = await import('/src/workspace-storage.js');
       const initial = await m.readWorkspace();
@@ -109,5 +113,12 @@ test('SW-FIX-06 real IndexedDB restores partial paid checkpoints and rejects con
     assert.equal(result.stored.data.entries[0].subtitles[0].translated, '완료');
     assert.equal(result.stored.data.entries[0].subtitles[1].translated, '');
     assert.equal(result.stored.data.entries[0].offsetSeconds, 0.3);
+    await page.goto(url);
+    await page.waitForFunction(() => document.querySelector('#workspaceStorageStatus').dataset.state === 'restored');
+    assert.equal(await page.locator('#runPanel').getAttribute('data-run-state'), 'partial');
+    assert.match(await page.locator('#jobResultSelect option:checked').textContent(), /번역 미완료/);
+    assert.match(await page.locator('#translationRecoveryText').textContent(), /번역 완료 1개 · 남은 자막 1개/);
+    assert.equal(await page.locator('#retryTranslationButton').isDisabled(), true, 'restored data cannot authorize an API call');
+    assert.equal(externalRequests, 0, 'restoring partial translation must stay local');
   } finally { await browser?.close(); await new Promise(done => server.close(done)); }
 });
