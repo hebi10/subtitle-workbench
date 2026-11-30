@@ -13,6 +13,11 @@
   });
   const pinnedSettings = (settings) => ({ ...settings, _cloudMode: state.cloudMode, ...(state.cloudMode === 'relay' ? { _relayOrigin: state.reviewRelay.url } : {}) });
   const sameDestination = (settings = {}) => (settings._cloudMode || 'personal') === state.cloudMode && (state.cloudMode !== 'relay' || settings._relayOrigin === state.reviewRelay.url);
+  let fileGeneration = JSON.parse(sessionStorage.getItem('mockNative.fileGeneration') || 'null');
+  Object.defineProperty(state, 'fileGeneration', {
+    get: () => fileGeneration ?? { mode: state.cloudMode === 'personal' && state.hasPersonalKey ? 'personal' : 'unset', model: null },
+    set: (value) => { fileGeneration = value; },
+  });
   window.mockNative = state;
   state.settings = JSON.parse(sessionStorage.getItem('mockNative.settings') || 'null') || { sourceLanguage: 'auto', targetLanguage: 'ko', translate: true, translationModel: 'gpt-6-luna', sttModel: 'whisper-1' };
   window.Native = { postMessage(raw) {
@@ -27,8 +32,12 @@
           case 'getSubscriptionOptions': result = state.subscriptionOptions ?? { available: false, purchaseEnabled: false, entitlementVerified: false, plans: [] }; break;
           case 'setAdScreen': if (params.screen !== 'editor') state.inlinePreviewJob = null; result = true; break;
           case 'openAdPrivacyOptions': result = true; break;
-          case 'status': result = { jobs: state.jobs, hasKey: state.hasKey, hasPersonalKey: state.hasPersonalKey, cloudMode: state.cloudMode, reviewRelay: state.reviewRelay, keyCheck: state.keyCheck, settings: state.settings, maxDurationMs: 10800000 }; break;
+          case 'status': result = { jobs: state.jobs, hasKey: state.hasKey, hasPersonalKey: state.hasPersonalKey, cloudMode: state.cloudMode, reviewRelay: state.reviewRelay, keyCheck: state.keyCheck, settings: state.settings, fileGeneration: state.fileGeneration, maxDurationMs: 10800000 }; break;
           case 'getSettings': result = state.settings; break;
+          case 'setFileGenerationMode':
+            state.fileGeneration = { ...state.fileGeneration, mode: params.mode };
+            sessionStorage.setItem('mockNative.fileGeneration', JSON.stringify(state.fileGeneration));
+            break;
           case 'setSettings': if (state.settings.translationModel !== params.settings.translationModel) state.keyCheck = null; state.settings = params.settings; sessionStorage.setItem('mockNative.settings', JSON.stringify(state.settings)); break;
           case 'setKey': state.hasPersonalKey = Boolean(params.key); state.cloudMode = 'personal'; state.keyCheck = null; break;
           case 'clearKey': state.hasPersonalKey = false; state.keyCheck = null; break;
@@ -47,6 +56,7 @@
           case 'openApiKeyPage': break;
           case 'openPrivacyPolicy': break;
           case 'pickVideo': {
+            if (params.cloudMode && params.cloudMode !== state.cloudMode) throw new Error('선택한 연결을 활성화해 주세요.');
             const replacement = params.replaceJobId ? state.jobs.find((item) => item.id === params.replaceJobId) : null;
             if (params.replaceJobId && (!replacement || replacement.status !== 'paused' || replacement.stage !== 'ready' || replacement.completedChunks || state.cues[replacement.id]?.length)) throw new Error('생성을 시작하지 않은 준비 작업만 변경할 수 있습니다.');
             if (state.failNextPick) { const reason = state.failNextPick; state.failNextPick = false; throw new Error(typeof reason === 'string' ? reason : '테스트 영상 선택 실패'); }
@@ -74,7 +84,9 @@
           case 'export': result = state.cancelNextExport ? null : { saved: true }; state.cancelNextExport = false; break;
           case 'openOnDevice': break;
           case 'openCloudLive': break;
-          case 'openOfflineModel': break;
+          case 'openOfflineModel':
+          case 'openLocalModelManager':
+          case 'pickLocalVideo': break;
           case 'importSubtitles': result = { name: '가져온 자막.srt', text: '1\n00:00:01,000 --> 00:00:03,000\n가져온 자막입니다.\n' }; break;
           case 'importCues': { const imported = { ...completed, id: `import-${state.jobs.length}`, name: params.name, uri: '', durationMs: 3000 }; state.jobs.push(imported); state.cues[imported.id] = params.cues; result = { job: imported, cues: params.cues }; break; }
           default: throw new Error(`Unknown fixture method: ${method}`);

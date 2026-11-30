@@ -588,7 +588,8 @@ regression('offline AI model manager is accessible with no API key and returns s
   await page.locator('#navVideo').click();
   await page.locator('.local-offline-entry > summary').click();
   await page.locator('#openOfflineModel').click();
-  await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openOfflineModel'));
+  await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openLocalModelManager'));
+  assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => call.method === 'pickVideo')), false);
   await page.evaluate(() => {
     const template = window.mockNative.jobs.find(job => job.id === 'complete-1');
     window.mockNative.jobs.push({
@@ -601,7 +602,7 @@ regression('offline AI model manager is accessible with no API key and returns s
   });
   await page.waitForFunction(() => document.querySelector('#resultName')?.textContent === '로컬 AI 테스트.wav');
   assert.equal(await page.locator('#resultsView').isVisible(), true);
-  assert.match(await page.locator('#appMessage').textContent(), /독립 로컬 AI/);
+  assert.match(await page.locator('#appMessage').textContent(), /로컬 AI 자막을 저장했습니다/);
   assert.equal(await page.locator('#resultPreview').isEnabled(), true);
   await page.locator('#editResult').click();
   assert.equal(await page.locator('.cue').count(), 1);

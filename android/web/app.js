@@ -47,6 +47,8 @@ let resultExportInFlight = false;
 let savedSettings = { sourceLanguage: 'auto', targetLanguage: 'ko', sttModel: DEFAULT_STT_MODEL, translate: true, translationModel: DEFAULT_TRANSLATION_MODEL };
 const preparedEditors = new Map();
 let connection = { hasKey: false, hasPersonalKey: false, cloudMode: 'personal', reviewRelay: { url: '', hasCode: false }, keyCheck: null };
+let fileGeneration = { mode: 'unset', model: null };
+let fileGenerationRevision = 0;
 let connectionModeDraft = null;
 let relayDraftTouched = false;
 let checkingConnection = false;
@@ -107,12 +109,16 @@ window.onDeviceCaptionSaved = async (jobId, mode = '온디바이스') => {
   try {
     await refresh();
     await openJob(jobId, 'results');
-    message(`${mode} 마이크 자막을 저장했습니다. 결과에서 편집하거나 내보내세요.`);
+    const label = mode === '독립 로컬 AI' ? '로컬 AI 자막' : `${mode} 마이크 자막`;
+    message(`${label}을 저장했습니다. 결과에서 편집하거나 내보내세요.`);
   } catch (error) {
     message('자막은 저장되었지만 결과 화면을 열지 못했습니다. 작업 목록을 확인하세요.', true);
   }
 };
 window.nativeEvent = (event) => {
+  if (event?.type === 'openFileGenerationSettings') {
+    void openSettings('fileGenerationSettings').catch((error) => message(error.message || String(error), true));
+  }
   if (event?.type === 'subscription') {
     if (event.verified || subscriptionVerified) showSubscriptionStatus({ entitlementVerified: event.verified, verificationConfigured: true });
     return;
@@ -196,6 +202,7 @@ async function openSettings(section = 'apiSettings') {
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
+  const generationRevision = fileGenerationRevision;
   try {
     const state = await nativeCall('status');
     if (state.settings) savedSettings = { ...savedSettings, ...state.settings };
@@ -212,9 +219,15 @@ async function refresh() {
       reviewRelay: { url: typeof state.reviewRelay?.url === 'string' ? state.reviewRelay.url : '', hasCode: Boolean(state.reviewRelay?.hasCode) },
       keyCheck: state.keyCheck || null,
     };
+    if (generationRevision === fileGenerationRevision) {
+      fileGeneration = state.fileGeneration ?? {
+        mode: connection.cloudMode === 'personal' && connection.hasPersonalKey ? 'personal' : 'unset',
+        model: null,
+      };
+    }
     if (previousMode !== connection.cloudMode) { $('reviewRelayCode').value = ''; $('apiKey').value = ''; connectionError = ''; }
     if (!relayDraftTouched) $('reviewRelayUrl').value = connection.reviewRelay.url;
-    if (firstStatus) $('apiSettings').open = !connection.hasKey;
+    if (firstStatus) $('apiSettings').open = fileGeneration.mode === 'personal' && !connection.hasKey;
     syncConnection();
     const fingerprint = JSON.stringify([jobs, connection.hasKey, connection.cloudMode, connection.reviewRelay.url, savedSettings.translationModel, savedSettings.sttModel, pendingDeletionId]);
     if (fingerprint !== jobFingerprint) { renderJobs(); jobFingerprint = fingerprint; }
@@ -398,7 +411,7 @@ function renderJobs() {
       if (typeof detail.elapsedMs === 'number') row('경과 시간', formatDuration(detail.elapsedMs));
       row('마지막 저장', detail.lastSavedAt ? formatSavedAt(detail.lastSavedAt) : done ? '저장 시각 기록 없음' : '아직 저장된 결과 없음');
     }
-    row('음성 인식', settings.sttModel || DEFAULT_STT_MODEL);
+    row('음성 인식', settings._offlineModelId || settings.sttModel || DEFAULT_STT_MODEL);
     row('번역 모델', settings.translate === false ? '번역 안 함' : settings.translationModel || '기존 작업 설정');
     const inspection = el('details', undefined, 'job-inspection');
     inspection.append(el('summary', ready ? '처리 설정 · 비용 안내' : '처리 상세'), details);
@@ -617,7 +630,7 @@ function preparationEditor(job) {
   });
   const sourceActions = el('div', undefined, 'job-actions');
   sourceActions.append(button('다른 영상 선택', () => runJobAction(job.id, async () => {
-    const result = await nativeCall('pickVideo', { settings: draft.saved, replaceJobId: job.id });
+    const result = await nativeCall('pickVideo', { settings: draft.saved, replaceJobId: job.id, cloudMode: jobDestination(job).mode });
     if (!result) { message('영상 선택을 취소했습니다. 기존 준비 작업을 유지합니다.'); return; }
     await refresh(); focusJob(job.id); message('준비 영상을 변경했습니다. 설정을 확인하고 생성을 시작해 주세요.');
   })));
@@ -1125,6 +1138,60 @@ function jobDestinationWarning(job) {
   const destination = jobDestination(job);
   return `${destination.mode === 'relay' ? `테스트 서버 ${destination.origin}` : '개인 API'}로 준비한 작업입니다. API 설정에서 원래 연결로 전환해야 시작하거나 이어할 수 있습니다.`;
 }
+function syncFileGeneration({ relay, matches, locked, draftMode }) {
+  const { mode, model } = fileGeneration;
+  const local = mode === 'local';
+  const personal = mode === 'personal';
+  const personalReady = personal && !relay && connection.hasPersonalKey;
+  const ready = personalReady || (local && Boolean(model?.installed));
+  const fileAction = $('pickVideo');
+  const setupAction = $('openConnection');
+  fileAction.hidden = !ready;
+  if (!busyNodes.has(fileAction)) fileAction.disabled = !ready || (personal && changingConnection);
+  setupAction.hidden = ready;
+  if (!busyNodes.has(setupAction)) setupAction.disabled = !settingsHydrated;
+  $('fileSetupAction').textContent = local ? '모델 다운로드' : personal ? 'API 키 설정' : '생성 방식 선택';
+  $('fileCapacity').hidden = !personal && !local;
+  $('fileCapacity').textContent = local ? '최대 60분' : personal ? '최대 3시간' : '';
+  $('changeFileGeneration').hidden = !personal && !local;
+  $('fileCloudDefaults').hidden = !personal;
+  $('cloudTransmissionNotice').hidden = !personalReady || jobs.some(isPrepared);
+  $('cloudTransmissionNotice').textContent = '추출한 오디오와 번역에 필요한 자막 텍스트를 OpenAI로 전송합니다. API 요금은 본인 계정에 청구됩니다.';
+
+  const personalState = !connection.hasPersonalKey ? 'API 연결 필요'
+    : relay ? '개인 API 연결로 전환 필요'
+    : connectionError ? '연결 확인 실패 · 설정 확인'
+    : matches ? '연결 확인됨 · 파일 선택 가능' : '연결 저장됨 · 인증 확인 별도';
+  const localState = model?.installed ? model.label + ' 모델 설치됨'
+    : model ? model.label + ' 모델 설치 필요' : '영상에서 말하는 언어의 모델 선택 필요';
+  const status = local ? localState : personal ? personalState : '생성 방식 선택 · 로컬 AI 권장';
+  const modeLabel = local ? '로컬 AI' : personal ? '개인 OpenAI API' : '미선택';
+  const state = local ? (ready ? 'verified' : 'missing')
+    : (personalReady ? (connectionError ? 'error' : matches ? 'verified' : 'saved') : 'missing');
+  const fileSummary = local || personal ? modeLabel + ' · ' + status : status;
+  if ($('connectionSummary').textContent !== fileSummary) $('connectionSummary').textContent = fileSummary;
+  $('connectionCard').classList.toggle('connected', ready);
+  $('connectionCard').dataset.state = state;
+  $('chooseFile').dataset.state = state;
+  $('chooseFileStatus').textContent = status;
+  $('keyHint').hidden = !personalReady || !connectionError;
+  $('keyHint').textContent = connectionError;
+
+  $('fileGenerationChoices').disabled = !settingsHydrated || busyNodes.has($('fileGenerationChoices'));
+  $('fileGenerationLocal').checked = local;
+  $('fileGenerationPersonal').checked = personal;
+  $('fileGenerationSummary').textContent = modeLabel;
+  const setupStatus = settingsHydrated ? status : '설정을 확인하고 있습니다.';
+  if ($('fileGenerationStatus').textContent !== setupStatus) $('fileGenerationStatus').textContent = setupStatus;
+  const needsPersonalSettings = personal && !personalReady;
+  $('fileGenerationActions').hidden = !local && !needsPersonalSettings;
+  $('fileGenerationModel').hidden = !local;
+  $('fileGenerationModel').firstElementChild.textContent = model?.installed ? '모델 관리' : '모델 다운로드';
+  $('fileGenerationApi').hidden = !needsPersonalSettings;
+  $('fileGenerationUsePersonal').hidden = !relay || draftMode !== 'personal' || !connection.hasPersonalKey;
+  if (!busyNodes.has($('fileGenerationUsePersonal'))) $('fileGenerationUsePersonal').disabled = locked;
+  if (!busyNodes.has($('pickRelayVideo'))) $('pickRelayVideo').disabled = !relay || !connection.reviewRelay.hasCode || changingConnection;
+}
 function syncConnection() {
   const selected = readSettings();
   const checked = connection.keyCheck;
@@ -1139,23 +1206,10 @@ function syncConnection() {
   $('reviewRelaySettings').hidden = draftMode !== 'relay';
   $('connectionModeStatus').textContent = `현재 연결: ${modeLabel}${relay ? ` · ${connection.reviewRelay.url || '주소 미설정'}` : ''}.${connectionModeDraft === 'relay' && !relay ? ' 테스트 서버 연결 저장을 눌러야 전환됩니다.' : ''}${running ? ' 실행 또는 대기 중인 작업을 일시정지해야 연결을 변경할 수 있습니다.' : ''}`;
   $('reviewRelayStatus').textContent = connection.reviewRelay.hasCode ? '테스트 코드가 암호화되어 저장되어 있습니다. 같은 서버 주소에서만 빈 코드로 저장된 코드를 재사용할 수 있습니다. 다른 서버는 새 코드를 입력하세요.' : '전용 테스트 접근 코드를 입력하세요. 기기에서 암호화해 보관하며 다시 표시하지 않습니다.';
-  $('keyHint').hidden = connection.hasKey && !connectionError;
-  $('keyHint').textContent = connection.hasKey && connectionError
-    ? '연결 확인에 실패했습니다. API 연결 설정에서 인증과 모델을 다시 확인해 주세요.'
-    : '파일 자막 생성에 연결이 필요합니다.';
   $('keyStatus').textContent = connection.hasPersonalKey ? `API 키가 암호화되어 저장되어 있습니다.${running ? ' 키를 바꾸거나 삭제하려면 작업을 일시정지해 주세요.' : ''}` : '저장된 API 키가 없습니다. 본인의 키를 입력해 주세요.';
-  $('connectionSummary').textContent = `${modeLabel} · ${!connection.hasKey ? '연결 정보 저장 필요' : connectionError ? '연결 확인 실패 · 설정을 확인해 주세요.' : matches ? '인증 · 모델 접근 확인됨' : '저장됨 · 연결 미확인'}`;
-  $('connectionCard').classList.toggle('connected', connection.hasKey);
-  $('connectionCard').dataset.state = !connection.hasKey ? 'missing' : connectionError ? 'error' : matches ? 'verified' : 'saved';
-  $('chooseFile').dataset.state = $('connectionCard').dataset.state;
-  $('chooseFileStatus').textContent = !connection.hasKey ? 'API 연결 필요'
-    : changingConnection ? '연결 변경 중'
-    : connectionError ? '연결 확인 실패 · 설정 필요'
-    : matches ? '연결 확인됨 · 파일 선택 가능' : '연결 저장됨 · 인증 확인 별도';
   $('cloudLiveEntryStatus').textContent = connection.hasKey
     ? '연결 저장됨 · 전송·요금은 시작 전에 확인'
     : '개인 API 또는 테스트 서버 연결 필요';
-  $('connectionHeading').hidden = connection.hasKey;
   $('settingsModel').textContent = `음성 인식: ${selected.sttModel} · ${selected.translate ? `번역: ${selected.translationModel}` : '번역 안 함'}`;
   // The header state must describe the current saved connection, not the unsaved draft.
   $('apiSettingsSummary').textContent = `${modeLabel} · ${checkingConnection ? '확인 중' : !connection.hasKey ? '연결 필요' : connectionError ? '확인 실패' : matches ? '연결 확인됨' : '연결 미확인'}`;
@@ -1183,13 +1237,12 @@ function syncConnection() {
   $('settingsDefaultsHelp').textContent = unsavedDefaultChanges
     ? '입력 변경은 아직 적용되지 않습니다. 저장 전에는 기존 기본값을 사용합니다.'
     : '새로 선택하는 영상에 적용됩니다. 기존 작업 설정은 유지됩니다.';
-  $('cloudTransmissionNotice').hidden = !relay;
-  $('cloudTransmissionNotice').textContent = relayTransmissionNotice(connection.reviewRelay.url);
   $('cloudLiveNotice').textContent = relay ? relayTransmissionNotice(connection.reviewRelay.url, true) : '개인 API 연결: 마이크 음성을 OpenAI로 전송합니다. 본인의 API 키와 별도 이용 요금이 필요하며 인식 시작 전 안내를 제공합니다.';
   if (relay) $('cloudLiveNotice').closest('.source-help').open = true;
   if (!checkingConnection) $('connectionStatus').textContent = `${modeLabel} · ${connectionError || (matches ? `인증 · 모델 접근 확인 (${formatSavedAt(checked.checkedAt)}). 결제 상태나 잔액을 확인한 것은 아닙니다.` : '연결 확인은 현재 연결의 인증과 선택 모델 접근만 검사합니다. 결제 상태나 잔액은 확인하지 않습니다.')}`;
   $('connectionStatus').classList.toggle('error-text', Boolean(connectionError));
-  for (const [node, disabled] of [[$('pickVideo'), !connection.hasKey || changingConnection], [$('checkConnection'), !connection.hasKey || checkingConnection || changingConnection], [$('requestClearKey'), !connection.hasPersonalKey || locked], [$('clearKey'), !connection.hasPersonalKey || locked], [$('apiKey'), locked], [$('keyForm').querySelector('[type="submit"]'), locked], [$('cloudMode'), running || checkingConnection || changingConnection], [$('reviewRelayUrl'), locked], [$('reviewRelayCode'), locked], [$('reviewRelayForm').querySelector('[type="submit"]'), locked], [$('requestClearReviewRelay'), !connection.reviewRelay.hasCode || locked], [$('clearReviewRelay'), !connection.reviewRelay.hasCode || locked]]) {
+  syncFileGeneration({ relay, matches, locked, draftMode });
+  for (const [node, disabled] of [[$('checkConnection'), !connection.hasKey || draftMode !== connection.cloudMode || checkingConnection || changingConnection], [$('requestClearKey'), !connection.hasPersonalKey || locked], [$('clearKey'), !connection.hasPersonalKey || locked], [$('apiKey'), locked], [$('keyForm').querySelector('[type="submit"]'), locked], [$('cloudMode'), running || checkingConnection || changingConnection], [$('reviewRelayUrl'), locked], [$('reviewRelayCode'), locked], [$('reviewRelayForm').querySelector('[type="submit"]'), locked], [$('requestClearReviewRelay'), !connection.reviewRelay.hasCode || locked], [$('clearReviewRelay'), !connection.reviewRelay.hasCode || locked]]) {
     if (!busyNodes.has(node)) node.disabled = disabled;
   }
 }
@@ -1274,11 +1327,37 @@ $('jumpForm').addEventListener('submit', (event) => {
   focusCue(index);
   $('jumpHint').textContent = `자막 ${index + 1}로 이동했습니다. 검색과 필터를 전체로 변경했습니다.`;
 });
+$('fileGenerationChoices').addEventListener('change', (event) => {
+  const mode = event.target.value;
+  if (!['local', 'personal'].includes(mode)) return;
+  void run($('fileGenerationChoices'), async () => {
+    await nativeCall('setFileGenerationMode', { mode });
+    fileGenerationRevision++;
+    fileGeneration = { ...fileGeneration, mode };
+    syncConnection();
+    await refresh();
+  });
+});
 $('dismissFirstRunGuide').addEventListener('click', dismissFirstRunGuide);
+async function openPersonalFileSettings() {
+  connectionModeDraft = connection.cloudMode === 'relay' ? 'personal' : null;
+  syncConnection();
+  await openSettings();
+}
+function openFileSetup() {
+  if (fileGeneration.mode === 'local') return nativeCall('openLocalModelManager');
+  if (fileGeneration.mode === 'personal') return openPersonalFileSettings();
+  return openSettings('fileGenerationSettings');
+}
 function focusFileSource() {
   selectSource('file');
   if ($('pickVideo').disabled) {
-    void openSettings().catch((error) => message(error.message || String(error), true));
+    if (fileGeneration.mode === 'local') {
+      $('openConnection').focus();
+      $('openConnection').scrollIntoView({ block: 'center' });
+    } else {
+      void openFileSetup().catch((error) => message(error.message || String(error), true));
+    }
   } else {
     $('pickVideo').focus();
     $('pickVideo').scrollIntoView({ block: 'center' });
@@ -1340,26 +1419,47 @@ function showSubscriptionStatus(data) {
   else status.textContent = '현재 구매 가능한 광고 제거 구독이 없습니다.';
 }
 
+async function pickCloudVideo(cloudMode) {
+  const navigation = navigationRevision;
+  await flushSave();
+  const selected = await nativeCall('pickVideo', { settings: savedSettings, cloudMode });
+  await refresh();
+  if (selected) {
+    if (navigation === navigationRevision) await openPrepared(selected.job?.id || selected.id);
+    message('영상이 준비되었습니다. 설정을 확인하고 생성 시작을 눌러 주세요.');
+  } else {
+    message('영상 선택을 취소했습니다.');
+  }
+}
+
 for (const [id, action] of Object.entries({
   startNewJob: () => show('video'),
   navVideo: () => show('video'), navJobs: () => show('jobs'), navResults: () => show('results'), navSettings: () => show('settings'),
-  openConnection: () => openSettings(), openDefaultSettings: () => openSettings('defaultSettings'),
-  settingsOpenConnection: () => openSettings('apiSettings'), settingsOpenDefaults: () => openSettings('defaultSettings'),
+  openConnection: openFileSetup, openDefaultSettings: () => openSettings('defaultSettings'),
+  changeFileGeneration: () => openSettings('fileGenerationSettings'),
+  fileGenerationModel: () => nativeCall('openLocalModelManager'),
+  fileGenerationApi: openPersonalFileSettings,
+  fileGenerationUsePersonal: () => changeConnection(async () => {
+    await nativeCall('usePersonalApi');
+    connectionModeDraft = null; connectionError = '';
+    await refresh();
+  }),
+  settingsOpenConnection: () => { connectionModeDraft = null; syncConnection(); return openSettings(); },
+  settingsOpenDefaults: () => openSettings('defaultSettings'),
   backToJobs: () => show('results'), refreshJobs: refresh,
   openResultJobs: () => show('jobs'), openResultVideo: () => show('video'),
   resultPreview: () => previewAt(0), editResult: () => show('editor'),
   prevJobs: () => { jobsPage -= 1; renderJobs(); $('jobsHeading').scrollIntoView({ block: 'start' }); },
   nextJobs: () => { jobsPage += 1; renderJobs(); $('jobsHeading').scrollIntoView({ block: 'start' }); },
   pickVideo: async () => {
-    const navigation = navigationRevision;
-    await flushSave();
-    const selected = await nativeCall('pickVideo', { settings: savedSettings });
-    await refresh();
-    if (selected) {
-      if (navigation === navigationRevision) await openPrepared(selected.job?.id || selected.id);
-      message('영상이 준비되었습니다. 설정을 확인하고 생성 시작을 눌러 주세요.');
-    } else message('영상 선택을 취소했습니다.');
+    if (fileGeneration.mode === 'local') {
+      await flushSave();
+      await nativeCall('pickLocalVideo');
+    } else if (fileGeneration.mode === 'personal') {
+      await pickCloudVideo('personal');
+    }
   },
+  pickRelayVideo: () => pickCloudVideo('relay'),
   dismissMessage: () => message(''),
   discardSettings: () => { hydrateSettings(savedSettings); settingsTouched = false; $('discardSettings').disabled = true; $('settingsStatus').textContent = '변경을 취소하고 저장된 설정을 불러왔습니다.'; },
   openApiKeyPage: () => nativeCall('openApiKeyPage'),
@@ -1394,7 +1494,7 @@ for (const [id, action] of Object.entries({
   inlinePreview: openInlinePreview,
   openOnDevice: async () => { await flushSave(); await nativeCall('openOnDevice'); },
   openCloudLive: async () => { await flushSave(); await nativeCall('openCloudLive'); },
-  openOfflineModel: async () => { await flushSave(); await nativeCall('openOfflineModel'); },
+  openOfflineModel: async () => { await flushSave(); await nativeCall('openLocalModelManager'); },
   importSubtitles: async () => { await flushSave(); const file = await nativeCall('importSubtitles'); if (!file) return; const cues = parseSubtitleFileText(file.text, file.name); if (!cues.length) throw new Error('읽을 수 있는 자막이 없습니다. SRT, VTT 또는 JSON 형식을 확인해 주세요.'); setLoadedJob(await nativeCall('importCues', { name: file.name, cues })); await show('editor'); await refresh(); },
   preview: () => previewAt(0), retrySave: async () => { await flushSave(); message('변경 내용을 기기에 저장했습니다.'); },
   prevPage: () => changePage(-1), nextPage: () => changePage(1),

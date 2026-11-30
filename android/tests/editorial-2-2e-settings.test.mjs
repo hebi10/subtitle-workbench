@@ -29,7 +29,6 @@ test('2-E preserves encrypted settings contracts and scopes all status UI to exi
   assert.match(html, /id="reviewRelayCode" type="password"/);
   assert.match(html, /id="settingsOpenConnection"[^>]*aria-controls="apiSettings"/);
   assert.match(html, /id="settingsOpenDefaults"[^>]*aria-controls="defaultSettings"/);
-  assert.match(js, /settingsOpenConnection: \(\) => openSettings\('apiSettings'\)/);
   assert.match(js, /settingsOpenDefaults: \(\) => openSettings\('defaultSettings'\)/);
   assert.match(js, /const connectionHealth = checkingConnection/);
   assert.match(js, /settingsConnectionHelp/);

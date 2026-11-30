@@ -248,13 +248,17 @@ regression('settings and editor tools start collapsed but retain access to their
   assert.equal(await page.locator('.cue-summary[aria-expanded="true"]').locator('..').getAttribute('data-index'), '26');
 });
 
-// Catches first-run users being stranded behind collapsed API setup or an empty result screen.
-regression('first run opens API setup and empty results route to adding a video', async (page) => {
+// Catches first-run users being stranded before choosing a file generation mode or leaving an empty result screen.
+regression('first run opens generation setup and empty results route to adding a video', async (page) => {
   await page.addInitScript(() => { window.mockNative.hasKey = false; window.mockNative.jobs = []; });
   await page.reload();
   await page.locator('#videoView').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#pickVideo').isDisabled(), true);
-  await page.locator('#navSettings').click();
+  assert.match(await page.locator('#openConnection').innerText(), /생성 방식 선택/);
+  await page.locator('#openConnection').click();
+  assert.equal(await page.locator('#fileGenerationLocal').isVisible(), true);
+  await page.locator('#fileGenerationPersonal').check();
+  await page.locator('#fileGenerationApi').click();
   assert.equal(await page.locator('#apiSettings').getAttribute('open'), '');
   assert.equal(await page.locator('#apiKey').isVisible(), true);
   assert.equal(await page.locator('#defaultSettings').getAttribute('open'), null);
@@ -263,7 +267,8 @@ regression('first run opens API setup and empty results route to adding a video'
   assert.equal(await page.locator('#exportSection').isVisible(), false);
   await page.locator('#openResultVideo').click();
   await page.locator('#videoView').waitFor({ state: 'visible' });
-  assert.equal(await page.locator('#pickVideo').isVisible(), true);
+  assert.match(await page.locator('#openConnection').innerText(), /API 키 설정/);
+  assert.equal(await page.locator('#pickVideo').isVisible(), false);
 });
 
 // Catches a pending result load reopening an obsolete destination after the user selects another tab.
@@ -408,7 +413,7 @@ regression('four tabs and the editor remain usable at 320, 390 and 800 pixels', 
       const height = await page.evaluate(() => document.documentElement.scrollHeight);
       measurements.push({ width, view, height });
       if (width === 390) assert.ok(height <= 1100, `${view} must remain compact at 390px, got ${height}px`);
-      const primary = { videoView: '#pickVideo', jobsView: '#jobsView .job:first-child .job-actions button', resultsView: '#exportSection button', settingsView: '#apiSettings > summary' }[view];
+      const primary = { videoView: '#pickVideo', jobsView: '#jobsView .job:first-child .job-actions button', resultsView: '#exportSection button', settingsView: '#fileGenerationSettings > summary' }[view];
       await assertFirstFold(page, primary);
       await page.screenshot({ path: join(artifacts, `${view}-${width}.png`), fullPage: true });
       if (width === 390) await page.screenshot({ path: join(artifacts, `${view}-viewport-${width}.png`) });

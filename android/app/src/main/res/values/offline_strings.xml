@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="offline_file_summary">%1$s · %2$s</string>
+    <string name="offline_caption_save_failed">자막 작업 저장에 실패했습니다. %1$s</string>
+</resources>

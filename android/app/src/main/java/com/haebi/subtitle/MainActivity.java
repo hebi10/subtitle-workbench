@@ -46,17 +46,20 @@ public final class MainActivity extends Activity {
     private JobStore store;
     private SecretStore secrets;
     private CloudAccessStore cloud;
+    private FileGenerationSettings fileGeneration;
     private String pendingId;
     private PendingDocument documents;
     private volatile boolean destroyed;
     private String pendingOnDeviceJobId;
     private String pendingCaptionMode;
+    private boolean offlineScreenOpen, offlineScreenReturned, openFileGenerationSettings;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         store = new JobStore(this);
         secrets = new SecretStore(this);
         cloud = new CloudAccessStore(this);
+        fileGeneration = new FileGenerationSettings(this);
         documents = new PendingDocument(getFilesDir());
         web = new WebView(this);
         // Resize the WebView viewport itself: its own padding does not move CSS position:fixed bars.
@@ -130,6 +133,11 @@ public final class MainActivity extends Activity {
             pendingCaptionMode = null;
             web.evaluateJavascript("window.onDeviceCaptionSaved && window.onDeviceCaptionSaved(" + JSONObject.quote(savedId) + ", " + JSONObject.quote(mode) + ")", null);
         }
+        if (offlineScreenReturned) {
+            offlineScreenReturned = false;
+            emit(openFileGenerationSettings ? "openFileGenerationSettings" : "fileGenerationChanged", "");
+            openFileGenerationSettings = false;
+        }
         // This is a visible, user-initiated launch, including after a force-stop or reboot.
         try { JobService.recover(this); } catch (Exception ignored) { /* Jobs remain persisted for Resume. */ }
     }
@@ -163,8 +171,14 @@ public final class MainActivity extends Activity {
             if (params == null) params = new JSONObject();
             Object result;
             switch (method) {
-                case "status": result = cloud.status().put("jobs", store.list())
-                        .put("settings", readSettings()).put("keyCheck", readConnectionCheck()).put("maxDurationMs", JobStore.MAX_DURATION_MS); break;
+                case "status":
+                    JSONObject cloudStatus = cloud.status();
+                    result = cloudStatus.put("fileGeneration", fileGeneration.status(cloudStatus)).put("jobs", store.list())
+                            .put("settings", readSettings()).put("keyCheck", readConnectionCheck()).put("maxDurationMs", JobStore.MAX_DURATION_MS);
+                    break;
+                case "setFileGenerationMode":
+                    fileGeneration.setMode(params.optString("mode"));
+                    result = fileGeneration.status(cloud.status()); break;
                 case "setAdScreen":
                     String adScreen = params.optString("screen", "");
                     runOnUiThread(() -> {
@@ -244,9 +258,13 @@ public final class MainActivity extends Activity {
                     });
                     result = true; break;
                 case "pickVideo":
+                    FileGenerationSettings.requireCloudMode(params.optString("cloudMode"), cloud.mode());
                     CloudAccess selected = cloud.current();
                     String replacementId = params.optString("replaceJobId", "");
-                    if (!replacementId.isEmpty()) store.requirePrepared(replacementId);
+                    if (!replacementId.isEmpty()) {
+                        store.requirePrepared(replacementId);
+                        CloudJobDestination.requireMatch(store.get(replacementId).getJSONObject("settings"), selected);
+                    }
                     JSONObject videoSettings = checkedSettings(params.has("settings") ? params.getJSONObject("settings") : readSettings());
                     CloudJobDestination.pin(videoSettings, selected);
                     startPicker(id, PICK_VIDEO, videoSettings, null, null, null, replacementId); return;
@@ -300,17 +318,9 @@ public final class MainActivity extends Activity {
                     store.deleteCompleted(params.getString("jobId"));
                     result = true; break;
                 case "importSubtitles": startPicker(id, IMPORT, null, null, null, null, null); return;
-                case "openOfflineModel":
-                    String offlineRequestId = id;
-                    runOnUiThread(() -> {
-                        try {
-                            startActivityForResult(new Intent(this, OfflineVoskActivity.class), OFFLINE_VOSK);
-                            reply(offlineRequestId, true, null);
-                        } catch (RuntimeException error) {
-                            reply(offlineRequestId, null, "독립 로컬 AI 모델 화면을 열 수 없습니다.");
-                        }
-                    });
-                    return;
+                case "openOfflineModel": openOffline(id, "", null); return;
+                case "openLocalModelManager": openOffline(id, OfflineVoskActivity.ENTRY_MODELS, null); return;
+                case "pickLocalVideo": openOffline(id, OfflineVoskActivity.ENTRY_FILE, fileGeneration.requireInstalledModel()); return;
                 case "openCloudLive":
                     String cloudRequestId = id;
                     runOnUiThread(() -> {
@@ -391,6 +401,22 @@ public final class MainActivity extends Activity {
 
     private JSONObject jobPayload(String id) throws Exception {
         return new JSONObject().put("job", store.get(id)).put("cues", store.cues(id));
+    }
+
+    private void openOffline(String id, String entry, OfflineModelCatalog.Spec model) {
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            if (offlineScreenOpen) { reply(id, null, "로컬 AI 화면이 이미 열려 있습니다."); return; }
+            try {
+                Intent intent = new Intent(this, OfflineVoskActivity.class).putExtra(OfflineVoskActivity.EXTRA_ENTRY, entry);
+                if (model != null) intent.putExtra(OfflineVoskActivity.EXTRA_MODEL, model.id);
+                startActivityForResult(intent, OFFLINE_VOSK);
+                offlineScreenOpen = true;
+                reply(id, true, null);
+            } catch (RuntimeException error) {
+                reply(id, null, "로컬 AI 화면을 열 수 없습니다.");
+            }
+        });
     }
 
     /** Persist start intent before posting to the UI thread, so key edits cannot race service startup. */
@@ -563,6 +589,11 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == ON_DEVICE_STT || requestCode == CLOUD_LIVE || requestCode == OFFLINE_VOSK) {
+            if (requestCode == OFFLINE_VOSK) {
+                offlineScreenOpen = false;
+                offlineScreenReturned = true;
+                openFileGenerationSettings = data != null && data.getBooleanExtra(OfflineVoskActivity.EXTRA_CHANGE_METHOD, false);
+            }
             String storedJobId = data == null ? null : data.getStringExtra("jobId");
             if (resultCode == RESULT_OK && storedJobId != null) {
                 pendingOnDeviceJobId = storedJobId;
