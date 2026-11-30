@@ -4,6 +4,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -23,6 +24,7 @@ public class MicrophoneActivityDeviceTest {
                 assertNotNull(root);
                 assertTrue(containsText(root, "온디바이스 마이크 자막"));
                 assertTrue(containsText(root, "인식 언어"));
+                assertEquals(View.GONE, root.findViewWithTag("editorial-microphone-progress").getVisibility());
             });
         }
     }
@@ -35,7 +37,25 @@ public class MicrophoneActivityDeviceTest {
                 assertNotNull(root);
                 assertTrue(containsText(root, "GPT 실시간 마이크 자막"));
                 assertTrue(containsText(root, "API 이용 요금"));
+                assertEquals(View.GONE, root.findViewWithTag("editorial-microphone-progress").getVisibility());
+                assertFalse(containsText(root, "실시간 인식 중"));
             });
+        }
+    }
+
+    @Test public void leavingTheMicrophoneScreenClearsItsProcessingIndicator() {
+        try (ActivityScenario<OnDeviceRecognitionActivity> screen =
+                     ActivityScenario.launch(OnDeviceRecognitionActivity.class)) {
+            screen.onActivity(activity -> {
+                View progress = activity.findViewById(android.R.id.content).findViewWithTag("editorial-microphone-progress");
+                assertNotNull(progress);
+                ((NativeDesignSystem.RecognitionStatus) progress.getParent()).show("마이크 준비 중…", true);
+                assertEquals(View.VISIBLE, progress.getVisibility());
+            });
+            screen.moveToState(Lifecycle.State.CREATED);
+            screen.moveToState(Lifecycle.State.RESUMED);
+            screen.onActivity(activity -> assertEquals(View.GONE,
+                    activity.findViewById(android.R.id.content).findViewWithTag("editorial-microphone-progress").getVisibility()));
         }
     }
 

@@ -403,7 +403,17 @@ function renderJobs() {
     const inspection = el('details', undefined, 'job-inspection');
     inspection.append(el('summary', ready ? '처리 설정 · 비용 안내' : '처리 상세'), details);
     inspection.open = Boolean(old?.querySelector('.job-inspection')?.open);
-    if (job.stage && job.status === 'running') article.append(el('p', detail.message || stageLabel(job.stage), 'job-live-stage hint'));
+    if (job.stage && job.status === 'running') {
+      const stage = el('p', undefined, 'job-live-stage hint');
+      if (['transcribing', 'translating', 'transcribe', 'translate'].includes(job.stage)) {
+        const spinner = el('span', undefined, 'job-stage-spinner');
+        spinner.setAttribute('aria-hidden', 'true');
+        stage.append(spinner);
+      }
+      stage.append(el('span', detail.message || stageLabel(job.stage)));
+      stage.setAttribute('role', 'status');
+      article.append(stage);
+    }
     if (ready) {
       article.append(el('p', settingsSummary(settings), 'prepared-summary hint'));
       article.append(el('p', jobTransmissionNotice(job), 'job-ready-note'));

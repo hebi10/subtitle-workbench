@@ -16,9 +16,11 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.widget.Button;
+import android.widget.ProgressBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.LinearLayout;
+import android.view.Gravity;
 import android.view.View;
 
 /** Editorial Studio colors follow the Android system night mode. */
@@ -315,6 +317,46 @@ final class NativeDesignSystem {
                 ? (isDark(context) ? Color.rgb(58, 36, 42) : Color.rgb(255, 241, 242))
                 : soft(context);
         view.setBackground(surface(fill, border, density));
+    }
+
+    static final class RecognitionStatus extends LinearLayout {
+        private final ProgressBar progress;
+        private final TextView message;
+
+        RecognitionStatus(LinearLayout parent, String initialMessage, float density) {
+            super(parent.getContext());
+            Context context = getContext();
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setMinimumHeight(dp(density, CONTROL_MIN_HEIGHT_DP));
+            setPadding(dp(density, 12), dp(density, 8), dp(density, 12), dp(density, 8));
+            setBackground(surface(soft(context), line(context), density));
+
+            progress = new ProgressBar(context, null, android.R.attr.progressBarStyleSmall);
+            progress.setTag("editorial-microphone-progress");
+            progress.setIndeterminate(true);
+            progress.setIndeterminateTintList(ColorStateList.valueOf(ink(context)));
+            progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LayoutParams indicator = new LayoutParams(dp(density, 18), dp(density, 18));
+            indicator.setMarginEnd(dp(density, SPACE_SMALL_DP));
+            addView(progress, indicator);
+
+            message = new TextView(context);
+            text(message, 14, false, density);
+            message.setPadding(0, 0, 0, 0);
+            message.setTextColor(ink(context));
+            message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            addView(message, new LayoutParams(0, -2, 1f));
+            show(initialMessage, false);
+            parent.addView(this, new LayoutParams(-1, -2));
+        }
+
+        void show(String text, boolean busy) {
+            message.setText(text);
+            progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        }
+
+        void hideProgress() { progress.setVisibility(View.GONE); }
     }
 
     static void transcriptPanel(TextView view, float density) {

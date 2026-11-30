@@ -19,8 +19,10 @@ import okhttp3.WebSocketListener;
 
 /** Live microphone PCM is streamed only after a user explicitly chooses paid GPT transcription. */
 final class LiveTranscriptionClient {
+    enum Phase { CONNECTING, LISTENING, FINALIZING }
+
     interface Listener {
-        void onStatus(String text);
+        void onStatus(Phase phase, String text);
         void onDelta(String text);
         void onFinal(String text);
         void onError(String text);
@@ -63,7 +65,7 @@ final class LiveTranscriptionClient {
     void start(CloudAccess selected) {
         if (selected == null) throw new IllegalArgumentException("클라우드 연결을 먼저 설정해 주세요.");
         access = selected;
-        postStatus(selected.isRelay() ? "테스트 서버를 통해 실시간 전사에 연결 중…" : "OpenAI 실시간 전사 서버에 연결 중…");
+        postStatus(Phase.CONNECTING, selected.isRelay() ? "테스트 서버에 연결 중…" : "OpenAI에 연결 중…");
         Request request = new Request.Builder().url(selected.realtimeUrl())
                 .header("Authorization", "Bearer " + selected.token())
                 .build();
@@ -134,13 +136,13 @@ final class LiveTranscriptionClient {
                 }
                 startTime = SystemClock.elapsedRealtime();
                 capturing = true;
-                postStatus(access.isRelay() ? "GPT 실시간 인식 중 · 마이크 음성이 테스트 서버를 거쳐 OpenAI로 전송됩니다." : "GPT 실시간 인식 중 · 마이크 음성이 OpenAI로 전송됩니다.");
+                postStatus(Phase.LISTENING, "음성 입력 대기 중…");
                 byte[] pcm = new byte[9_600];
                 while (capturing && !cancelled) {
                     if (SystemClock.elapsedRealtime() - startTime >= MAX_RECORDING_MS) {
                         stopping = true;
                         capturing = false;
-                        postStatus("5분 인식 제한에 도달했습니다. 최종 자막을 기다리는 중…");
+                        postStatus(Phase.FINALIZING, "5분 인식 제한에 도달했습니다. 최종 결과를 확인하는 중…");
                         scheduleFinalDeadline();
                         break;
                     }
@@ -168,7 +170,7 @@ final class LiveTranscriptionClient {
                 recorder = null;
                 if (stopping && !cancelled && bytesSent > 0 && socket != null) {
                     if (!socket.send(RealtimeTranscriptionProtocol.commit())) fail("실시간 전사 완료 요청을 보낼 수 없습니다.");
-                    else postStatus("음성 전송 완료 · 최종 인식 결과 수신 중…");
+                    else postStatus(Phase.FINALIZING, "최종 결과를 확인하는 중…");
                 } else if (stopping && bytesSent == 0 && !cancelled) {
                     fail("전송된 음성이 없습니다. 마이크를 확인하고 다시 시도하세요.");
                 }
@@ -217,5 +219,7 @@ final class LiveTranscriptionClient {
         ui.post(() -> listener.onError(message));
     }
 
-    private void postStatus(String text) { ui.post(() -> { if (!cancelled) listener.onStatus(text); }); }
+    private void postStatus(Phase phase, String text) {
+        ui.post(() -> { if (!cancelled && !completed) listener.onStatus(phase, text); });
+    }
 }
