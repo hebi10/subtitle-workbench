@@ -98,8 +98,9 @@ test('3-A input sources group the connection with the file path, without changin
     assert.ok(pick && pick.y + pick.height <= nav.navTop, 'file selection stays in first fold');
     assert.equal(await page.getByRole('button', { name: '자막 불러오기', exact: true }).count(), 1);
     assert.equal(await page.getByRole('button', { name: '온디바이스 마이크 자막', exact: true }).count(), 1);
-    await page.getByRole('button', { name: 'API 연결 설정', exact: true }).click();
+    await page.getByRole('button', { name: '방식 변경', exact: true }).click();
     assert.equal(await page.locator('#settingsView').isVisible(), true);
+    assert.equal(await page.locator('#fileGenerationPersonal').isChecked(), true);
   });
 });
 

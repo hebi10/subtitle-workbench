@@ -98,10 +98,13 @@ regression('relay selection sends explicit bridge parameters and never receives 
     await page.screenshot({ path: join(artifacts, `relay-settings-${width}.png`), fullPage: true });
   }
   await page.locator('#navVideo').click();
-  assert.match(await page.locator('#cloudTransmissionNotice').innerText(), /relay\.subtitle\.com.*OpenAI/);
+  assert.doesNotMatch(await page.locator('#cloudTransmissionNotice').innerText(), /relay\.subtitle\.com/);
   assert.match(await page.locator('#cloudLiveNotice').innerText(), /공유.*한도/);
-  await page.locator('#pickVideo').click();
+  await openConnection(page);
+  await page.locator('#pickRelayVideo').click();
   const prepared = page.locator('#preparedJobs .job');
+  await prepared.waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => window.mockNative.calls.find(call => call.method === 'pickVideo').params.cloudMode), 'relay');
   assert.match(await prepared.locator('.job-ready-note').innerText(), /relay\.subtitle\.com.*OpenAI/);
   assert.match(await prepared.locator('.job-ready-note').innerText(), /개인 API.*청구되지/);
   await page.screenshot({ path: join(artifacts, 'relay-before-video-start-390.png'), fullPage: true });
@@ -161,10 +164,8 @@ regression('running and queued work lock all connection changes and mismatch exp
 
 regression('a different server needs a new access code and pinned relay jobs retain their disclosure', async (page) => {
   await saveRelay(page);
-  await page.locator('#navVideo').click();
-  await page.locator('#pickVideo').click();
+  await page.locator('#pickRelayVideo').click();
   await page.locator('#preparedJobs .job[data-job-id="ready-1"]').waitFor({ state: 'visible' });
-  await page.waitForFunction(() => !document.getElementById('pickVideo').disabled);
   await openConnection(page);
   await page.locator('#reviewRelayUrl').fill('https://another.subtitle.com');
   await page.locator('#reviewRelayForm button[type="submit"]').click();
@@ -181,18 +182,20 @@ regression('a different server needs a new access code and pinned relay jobs ret
 
 regression('a delayed video picker preserves the newer settings tab and the prepared job', async (page) => {
   await saveRelay(page);
-  await page.locator('#navVideo').click();
-  await page.evaluate(() => { window.mockNative.methodDelays = { pickVideo: 300 }; });
-  await page.locator('#pickVideo').click();
+  await page.evaluate(() => { window.mockNative.methodDelays = { pickVideo: 1200 }; });
+  await page.locator('#pickRelayVideo').click();
   await page.waitForFunction(() => window.mockNative.calls.some((call) => call.method === 'pickVideo'));
+  await page.locator('#navJobs').click();
   await openConnection(page);
-  await page.waitForFunction(() => window.mockNative.jobs.some((job) => job.id === 'ready-1') && !document.getElementById('pickVideo').disabled);
+  await page.waitForFunction(() => window.mockNative.jobs.some((job) => job.id === 'ready-1'));
+  await page.waitForFunction(() => !document.getElementById('pickRelayVideo').disabled);
   assert.equal(await page.locator('#settingsView').isVisible(), true);
   assert.equal(await page.locator('#reviewRelayUrl').isVisible(), true);
   assert.equal(await page.locator('#navSettings').getAttribute('aria-current'), 'page');
   await page.locator('#navVideo').click();
   const prepared = page.locator('#preparedJobs .job[data-job-id="ready-1"]');
   await prepared.waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => window.mockNative.calls.find(call => call.method === 'pickVideo').params.cloudMode), 'relay');
   assert.match(await prepared.locator('.job-ready-note').innerText(), /relay\.subtitle\.com.*OpenAI/);
   assert.equal(await prepared.getByRole('button', { name: '생성 시작', exact: true }).isEnabled(), true);
 });
@@ -202,6 +205,7 @@ test('review relay UI exposes a distinct secret input and common disclosure with
   assert.match(html, /id="cloudMode"/);
   assert.match(html, /id="reviewRelayCode" type="password" autocomplete="off"/);
   assert.match(html, /id="cloudTransmissionNotice"/);
+  assert.match(html, /id="pickRelayVideo"/);
   assert.match(html, /id="cloudLiveNotice"/);
   assert.doesNotMatch(html, /mock-bridge/);
 });

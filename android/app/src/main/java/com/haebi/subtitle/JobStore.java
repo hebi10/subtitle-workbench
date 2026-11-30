@@ -173,15 +173,29 @@ public final class JobStore extends SQLiteOpenHelper {
     }
 
     public String importCues(String name, JSONArray cues, String sourceUri) {
+        return importCues(name, cues, sourceUri, null, 0L);
+    }
+
+    String importOfflineCues(String name, JSONArray cues, String sourceUri, OfflineModelCatalog.Spec model, long durationMs) {
+        if (durationMs <= 0 || durationMs > OfflineVoskTranscriber.MAX_FILE_US / 1_000L)
+            throw new IllegalArgumentException("유효한 로컬 AI 원본 파일 길이가 필요합니다.");
+        return importCues(name, cues, sourceUri, model, durationMs);
+    }
+
+    private String importCues(String name, JSONArray cues, String sourceUri, OfflineModelCatalog.Spec model, long sourceDurationMs) {
         validateCues(cues);
         if (sourceUri != null && !sourceUri.isEmpty() && !sourceUri.startsWith("content://"))
             throw new IllegalArgumentException("기기에서 선택한 영상·오디오만 연결할 수 있습니다.");
         String id = UUID.randomUUID().toString();
-        long durationMs = 0;
-        for (int i = 0; i < cues.length(); i++) durationMs = Math.max(durationMs, Math.round(cues.optJSONObject(i).optDouble("end") * 1000));
+        long durationMs = sourceDurationMs;
+        if (sourceDurationMs == 0) {
+            for (int i = 0; i < cues.length(); i++) durationMs = Math.max(durationMs, Math.round(cues.optJSONObject(i).optDouble("end") * 1000));
+        }
         final long duration = durationMs;
         transaction(db -> {
-            db.insertOrThrow("jobs", null, jobValues(id, sourceUri == null ? "" : sourceUri, name, duration, safeSettings(new JSONObject().put("translate", false)), "completed"));
+            JSONObject settings = safeSettings(new JSONObject().put("translate", false));
+            if (model != null) settings.put("sourceLanguage", model.language).put("_offlineModelId", model.id);
+            db.insertOrThrow("jobs", null, jobValues(id, sourceUri == null ? "" : sourceUri, name, duration, settings, "completed"));
             writePayload(db, id, -1, "edited", -1, cues.toString());
             checkpoint(db, id, 0);
         });

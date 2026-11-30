@@ -176,10 +176,12 @@ test('UI-10-C1 state changes, credentials, pagination, deletion confirmation and
         await page.emulateMedia({ colorScheme: theme });
         const dimensions = await page.evaluate(() => ({
           pageWidth: document.documentElement.scrollWidth, viewport: innerWidth,
-          heights: [...document.querySelectorAll('#preparedJobs .job-actions button')].map(b => b.getBoundingClientRect().height),
+          heights: [...document.querySelectorAll('#preparedJobs .job-actions button')]
+            .filter(button => button.checkVisibility())
+            .map(button => button.getBoundingClientRect().height),
         }));
         assert.ok(dimensions.pageWidth <= dimensions.viewport + 1, width + '/' + theme + ': no overflow');
-        assert.ok(dimensions.heights.every(h => h >= 48), width + '/' + theme + ': safe touch targets');
+        assert.ok(dimensions.heights.length >= 2 && dimensions.heights.every(h => h >= 48), width + '/' + theme + ': safe touch targets');
         if (width === 390) {
           await page.screenshot({ path: join(output, 'ui10c1-ready-' + theme + '.png'), fullPage: true });
         }

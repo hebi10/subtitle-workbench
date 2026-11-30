@@ -2,11 +2,11 @@ package com.haebi.subtitle;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.OpenableColumns;
+import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -18,33 +18,118 @@ import org.json.JSONArray;
 
 import java.io.File;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Fully app-managed Vosk model and file transcription, independent of Android SpeechRecognizer and OpenAI. */
 public final class OfflineVoskActivity extends Activity {
+    static final String EXTRA_ENTRY = "entry", EXTRA_MODEL = "localModelId", EXTRA_CHANGE_METHOD = "changeGenerationMethod";
+    static final String ENTRY_MODELS = "models", ENTRY_FILE = "file";
     private static final int PICK_MEDIA = 603;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private OfflineModelInstaller installer;
+    private FileGenerationSettings settings;
+    private OfflineModelCatalog.Spec fileModel;
+    private boolean managerOnly, fileEntry;
     private Spinner selection;
     private LinearLayout workflow;
-    private TextView modelStatus, modelDetails, sourceStatus, status, captionPreview;
-    private Button download, delete, pick, run, cancel, save;
+    private TextView modelStatus, modelDetails, modelOperation, sourceStatus, status, captionPreview;
+    private Button download, delete, cancelDownload, pick, switchMode, run, cancel, save;
     private Uri sourceUri;
     private String sourceName;
-    private JSONArray cues;
+    private long sourceDurationMs;
+    private String previousModelId;
+    private LocalResult result;
+    private CompletableFuture<String> saveJob;
     private boolean busy, destroyed, finishing;
+    private boolean modelDownload, cancellable;
     private int lastProgress = -1;
+    private String lastModelProgress = "";
+
+    private static final class LocalResult {
+        final Uri source;
+        final String name;
+        final long durationMs;
+        final OfflineModelCatalog.Spec model;
+        final JSONArray cues;
+
+        LocalResult(Uri source, String name, long durationMs, OfflineModelCatalog.Spec model, JSONArray cues) {
+            this.source = source;
+            this.name = name;
+            this.durationMs = durationMs;
+            this.model = model;
+            this.cues = cues;
+        }
+    }
+
+    private static final class RetainedResult {
+        final LocalResult result;
+        final CompletableFuture<String> saveJob;
+
+        RetainedResult(LocalResult result, CompletableFuture<String> saveJob) {
+            this.result = result;
+            this.saveJob = saveJob;
+        }
+    }
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         setTitle("자막라인 · 독립 로컬 AI");
         installer = new OfflineModelInstaller(this);
+        settings = new FileGenerationSettings(this);
+        String entry = getIntent().getStringExtra(EXTRA_ENTRY);
+        managerOnly = ENTRY_MODELS.equals(entry);
+        fileEntry = ENTRY_FILE.equals(entry);
+        if (fileEntry) {
+            try { fileModel = OfflineModelCatalog.byId(getIntent().getStringExtra(EXTRA_MODEL)); }
+            catch (IllegalArgumentException error) { finish(); return; }
+        }
         createView();
+        restoreWork(saved);
+        if (fileEntry && saved == null) {
+            if (installer.installedModel(fileModel) != null) pickFile();
+            else status.setText("선택한 로컬 모델을 사용할 수 없습니다. 설정의 모델 관리에서 확인해 주세요.");
+        }
+    }
+
+    private void restoreWork(Bundle saved) {
+        if (saved != null && saved.getString("sourceUri") != null && saved.getLong("sourceDurationMs") > 0) {
+            sourceUri = Uri.parse(saved.getString("sourceUri"));
+            sourceName = saved.getString("sourceName", "선택한 미디어");
+            sourceDurationMs = saved.getLong("sourceDurationMs");
+            showSelectedFile();
+            if (saved.getBoolean("fileWorkActive")) status.setText("파일 처리가 중단되었습니다. 처음부터 자막 생성을 시작할 수 있습니다.");
+        }
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof RetainedResult) {
+            RetainedResult previous = (RetainedResult) retained;
+            result = previous.result;
+            showTranscript(result.cues);
+            if (previous.saveJob != null) {
+                observeSave(previous.saveJob);
+                return;
+            }
+        }
         render();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle saved) {
+        super.onSaveInstanceState(saved);
+        if (sourceUri != null) {
+            saved.putString("sourceUri", sourceUri.toString());
+            saved.putString("sourceName", sourceName);
+            saved.putLong("sourceDurationMs", sourceDurationMs);
+            saved.putBoolean("fileWorkActive", cancellable && !modelDownload);
+        }
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        // The transcript can be too large for Activity saved state. Keep it in memory on recreation.
+        return result == null ? null : new RetainedResult(result, saveJob);
     }
 
     private int dp(int amount) { return Math.round(getResources().getDisplayMetrics().density * amount); }
@@ -71,48 +156,74 @@ public final class OfflineVoskActivity extends Activity {
         setContentView(scroll);
 
         float density = getResources().getDisplayMetrics().density;
-        NativeDesignSystem.header(root, "OFFLINE / LOCAL AI", "독립 로컬 AI 자막",
+        NativeDesignSystem.header(root, "OFFLINE / LOCAL AI", managerOnly ? "로컬 AI 모델 관리" : "독립 로컬 AI 자막",
                 "Vosk 언어 모델 설치 후 인터넷과 OpenAI API 키 없이 영상·음성을 전사합니다.", density);
         workflow = NativeDesignSystem.workflow(root, density, "모델", "파일", "전사");
+        if (managerOnly) workflow.setVisibility(View.GONE);
 
         LinearLayout models = NativeDesignSystem.section(root, "01 / MODEL", "언어 모델 준비", density);
+        if (fileEntry) models.setVisibility(View.GONE);
         selection = new Spinner(this);
-        String[] choices = new String[OfflineModelCatalog.MODELS.length];
-        for (int index = 0; index < choices.length; index++) {
+        int offset = managerOnly ? 1 : 0;
+        String[] choices = new String[OfflineModelCatalog.MODELS.length + offset];
+        if (managerOnly) choices[0] = "영상에서 말하는 언어 선택";
+        OfflineModelCatalog.Spec initialModel = settings.model();
+        int initialPosition = 0;
+        for (int index = 0; index < OfflineModelCatalog.MODELS.length; index++) {
             OfflineModelCatalog.Spec model = OfflineModelCatalog.MODELS[index];
-            choices[index] = model.title + " · 약 " + model.approximateMegabytes + "MB";
+            choices[index + offset] = model.title + " · 약 " + model.approximateMegabytes + "MB";
+            if (model == initialModel) initialPosition = index + offset;
         }
-        selection.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, choices));
+        selection.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, choices) {
+            @Override public boolean areAllItemsEnabled() { return !managerOnly; }
+            @Override public boolean isEnabled(int position) { return !managerOnly || position > 0; }
+        });
+        selection.setSelection(initialPosition, false);
+        previousModelId = selected() == null ? null : selected().id;
         selection.setContentDescription("언어 모델 선택");
         NativeDesignSystem.language(selection, density);
         models.addView(selection, new LinearLayout.LayoutParams(-1, -2));
         selection.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(android.widget.AdapterView<?> parent, android.view.View view, int position, long id) { render(); }
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) { selectModel(); }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
         modelStatus = label(models, "", 14, false);
         NativeDesignSystem.statusPanel(modelStatus, density);
-        download = button(models, "선택 모델 다운로드·설치", true, this::downloadSelected);
+        download = button(models, managerOnly ? "모델 다운로드" : "선택 모델 다운로드·설치", true, this::downloadSelected);
         delete = button(models, "다운로드한 모델 삭제", false, this::requestDelete);
         NativeDesignSystem.pairActions(models, download, delete, density);
         modelDetails = NativeDesignSystem.helpDisclosure(models, "모델 상세·설치 조건",
                 "선택한 언어 모델의 설치·용량·인식 특성을 확인합니다. 다운로드에는 네트워크 연결이 필요합니다.", density);
+        modelOperation = label(models, "", 14, false);
+        modelOperation.setVisibility(View.GONE);
+        modelOperation.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        cancelDownload = button(models, "다운로드 중단", false, () -> cancelWork(modelOperation));
+        cancelDownload.setVisibility(View.GONE);
 
         LinearLayout media = NativeDesignSystem.section(root, "02 / FILE", "영상·오디오 선택", density);
+        if (managerOnly) media.setVisibility(View.GONE);
         sourceStatus = label(media, "선택한 영상·오디오가 없습니다.", 14, false);
         NativeDesignSystem.statusPanel(sourceStatus, density);
         pick = button(media, "영상·오디오 파일 선택", false, this::pickFile);
+        switchMode = button(media, "방식 변경", false, () -> confirmUnsaved(() -> {
+            setResult(RESULT_CANCELED, new Intent().putExtra(EXTRA_CHANGE_METHOD, true));
+            finish();
+        }));
+        switchMode.setVisibility(View.GONE);
+        if (fileEntry) label(media, "로컬 AI · " + fileModel.title, 13, false);
         label(media, "최대 60분 · 원본 파일은 그대로 유지", 13, false);
         NativeDesignSystem.helpDisclosure(media, "파일 길이·원본 안내",
                 "오프라인 인식은 최대 60분 파일을 지원합니다. 기기 성능에 따라 처리 시간이 길어질 수 있습니다. 원본은 복사하지 않고 파일 선택기의 읽기 권한으로 미리보기와 연결합니다.", density);
 
         LinearLayout transcription = NativeDesignSystem.section(root, "03 / TRANSCRIPTION", "자막 생성·저장", density);
-        run = button(transcription, "오프라인 음성 인식 시작", true, this::runTranscription);
-        cancel = button(transcription, "다운로드·인식 중단", false, () -> { cancelled.set(true); status.setText("중단 요청을 처리하고 있습니다…"); });
+        if (managerOnly) transcription.setVisibility(View.GONE);
+        run = button(transcription, fileEntry ? "자막 생성 시작" : "오프라인 음성 인식 시작", true, this::runTranscription);
+        cancel = button(transcription, fileEntry ? "인식 중단" : "다운로드·인식 중단", false, () -> cancelWork(modelDownload ? modelOperation : status));
         cancel.setEnabled(false);
         NativeDesignSystem.pairActions(transcription, run, cancel, density);
         status = label(transcription, "언어 모델과 영상·오디오를 선택하세요.", 14, false);
         NativeDesignSystem.statusPanel(status, density);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         label(transcription, "인식된 자막", 15, true);
         captionPreview = label(transcription, "인식 결과는 이곳에 표시됩니다.", 14, false);
         NativeDesignSystem.transcriptPanel(captionPreview, density);
@@ -144,63 +255,114 @@ public final class OfflineVoskActivity extends Activity {
     }
 
     private OfflineModelCatalog.Spec selected() {
-        return OfflineModelCatalog.MODELS[selection.getSelectedItemPosition()];
+        if (fileEntry) return fileModel;
+        int index = selection.getSelectedItemPosition() - (managerOnly ? 1 : 0);
+        return index < 0 || index >= OfflineModelCatalog.MODELS.length ? null : OfflineModelCatalog.MODELS[index];
+    }
+
+    private void selectModel() {
+        if (fileEntry || busy || modelOperation == null) return;
+        OfflineModelCatalog.Spec model = selected();
+        if (model != null && !model.id.equals(previousModelId)) {
+            try { settings.selectModel(model); }
+            catch (IllegalArgumentException error) { showModelMessage(error.getMessage()); return; }
+            previousModelId = model.id;
+            modelOperation.setVisibility(View.GONE);
+            if (result != null) {
+                result = null;
+                captionPreview.setText("새 언어 모델로 자막을 다시 생성해 주세요.");
+                status.setText("언어 모델을 변경했습니다.");
+            }
+        }
+        render();
     }
 
     private void render() {
         if (selection == null || modelStatus == null) return;
         OfflineModelCatalog.Spec model = selected();
-        File installed = installer.installedModel(model);
-        boolean damaged = installed == null && installer.hasLocalData(model);
+        File installed = model == null ? null : installer.installedModel(model);
+        boolean damaged = model != null && installed == null && installer.hasLocalData(model);
         NativeDesignSystem.setWorkflowStep(workflow, installed == null ? 0 : sourceUri == null ? 1 : 2,
                 getResources().getDisplayMetrics().density);
-        modelStatus.setText(installed != null
+        modelStatus.setText(model == null ? "영상에서 말하는 언어의 모델을 선택해 주세요." : installed != null
                 ? model.title + " 설치됨 · 저장 공간 " + (installer.installedSize(model) / (1024 * 1024)) + "MB 사용"
                 : damaged
                     ? model.title + " 설치 정보가 손상되었습니다. 모델 삭제 후 다시 다운로드해 주세요."
-                    : model.title + " 설치되지 않음 · 모델 크기 약 " + model.approximateMegabytes + "MB");
-        if (modelDetails != null) {
+                    : model.title + " 설치되지 않음 · 다운로드 약 " + model.approximateMegabytes + "MB\n설치 전 여유 공간 필요: "
+                            + (model.minUsableBytes / (1024 * 1024)) + " MiB");
+        if (model != null && modelDetails != null) {
             modelDetails.setText(model.description
                     + "\n모델 다운로드에는 인터넷과 기기 여유 공간이 필요합니다. SHA-256 검사를 통과한 설치 모델로만 인식하며, 이후 영상·음성 전사는 기기 내부에서 실행됩니다. 손상 시 삭제 후 재설치하세요. 파일은 OpenAI에 전송되지 않습니다.");
         }
         selection.setEnabled(!busy);
-        download.setEnabled(!busy && installed == null && !damaged);
+        download.setEnabled(!busy && model != null && installed == null && !damaged);
         delete.setEnabled(!busy && (installed != null || damaged));
-        pick.setEnabled(!busy);
+        cancelDownload.setVisibility(managerOnly && modelDownload ? View.VISIBLE : View.GONE);
+        pick.setEnabled(!busy && (!fileEntry || installed != null));
+        switchMode.setEnabled(!busy);
         run.setEnabled(!busy && installed != null && sourceUri != null);
-        cancel.setEnabled(busy);
-        save.setEnabled(!busy && cues != null && cues.length() > 0);
+        cancel.setEnabled(busy && cancellable);
+        save.setEnabled(!busy && result != null && result.cues.length() > 0);
     }
 
-    private void setBusy(boolean active) { busy = active; render(); }
+    private void setBusy(boolean active) {
+        busy = active;
+        if (!active) {
+            modelDownload = false;
+            cancellable = false;
+        }
+        render();
+    }
+
+    private void cancelWork(TextView target) {
+        if (!cancellable) return;
+        cancelled.set(true);
+        target.setText("중단 요청을 처리하고 있습니다…");
+    }
 
     private void message(String text) {
         runOnUiThread(() -> { if (!destroyed) status.setText(text); });
     }
 
+    private void showModelMessage(String text) {
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            modelOperation.setText(text);
+            modelOperation.setVisibility(View.VISIBLE);
+        });
+    }
+
     private void progress(String title, long done, long total) {
-        int percentage = (int) Math.max(0, Math.min(100, total > 0 ? (done * 100 / total) : 0));
-        if (percentage != lastProgress) {
-            lastProgress = percentage;
-            message(title + " · " + percentage + "%");
+        String text = title;
+        if (OfflineModelInstaller.DOWNLOAD_PHASE.equals(title)) {
+            text += " · " + (done / 1_000_000L) + " MB 받음";
+            if (total > 0) text += " · " + Math.min(100, done * 100 / total) + "%";
+        }
+        if (!text.equals(lastModelProgress)) {
+            lastModelProgress = text;
+            showModelMessage(text);
         }
     }
 
     private void downloadSelected() {
-        if (busy || installer.installedModel(selected()) != null) return;
         OfflineModelCatalog.Spec spec = selected();
-        lastProgress = -1;
+        if (busy || spec == null || installer.installedModel(spec) != null) return;
+        try { settings.selectModel(spec); }
+        catch (IllegalArgumentException error) { showModelMessage(error.getMessage()); return; }
+        lastModelProgress = "";
         cancelled.set(false);
+        cancellable = true;
+        modelDownload = true;
         setBusy(true);
-        status.setText("모델을 다운로드합니다. Wi-Fi 사용을 권장합니다.");
+        showModelMessage("모델을 다운로드합니다. Wi-Fi 사용을 권장합니다.");
         worker.execute(() -> {
             try {
                 installer.download(spec, cancelled, this::progress);
-                message("SHA-256 검증 및 로컬 설치가 완료되었습니다. 인터넷 없이 전사할 수 있습니다.");
+                showModelMessage("SHA-256 검증 및 로컬 설치가 완료되었습니다. 인터넷 없이 전사할 수 있습니다.");
             } catch (InterruptedException error) {
-                message("다운로드를 중단했습니다. 완료되지 않은 임시 파일을 정리했습니다.");
+                showModelMessage("다운로드를 중단했습니다. ‘모델 다운로드’를 눌러 다시 시도할 수 있습니다.");
             } catch (Exception error) {
-                message("모델 설치 실패: " + readable(error));
+                showModelMessage("모델 설치에 실패했습니다. " + readable(error) + " ‘모델 다운로드’를 눌러 다시 시도해 주세요.");
             } finally {
                 runOnUiThread(() -> { if (!destroyed) setBusy(false); });
             }
@@ -210,7 +372,7 @@ public final class OfflineVoskActivity extends Activity {
     private void requestDelete() {
         if (busy) return;
         OfflineModelCatalog.Spec spec = selected();
-        if (!installer.hasLocalData(spec)) return;
+        if (spec == null || !installer.hasLocalData(spec)) return;
         new AlertDialog.Builder(this).setTitle("로컬 AI 모델 삭제")
                 .setMessage(spec.title + " 모델 파일을 기기에서 삭제합니다. 저장된 자막 작업은 유지됩니다.")
                 .setNegativeButton("취소", null)
@@ -219,17 +381,18 @@ public final class OfflineVoskActivity extends Activity {
                     worker.execute(() -> {
                         try {
                             installer.delete(spec);
-                            message("모델을 삭제했습니다. 기존 자막 기록은 유지됩니다.");
-                        } catch (Exception error) { message("모델을 삭제하지 못했습니다: " + readable(error)); }
+                            showModelMessage("모델을 삭제했습니다. 기존 자막 기록은 유지됩니다.");
+                        } catch (Exception error) { showModelMessage("모델을 삭제하지 못했습니다: " + readable(error)); }
                         finally { runOnUiThread(() -> { if (!destroyed) setBusy(false); }); }
                     });
                 }).show();
     }
 
     private void pickFile() {
-        if (busy) return;
+        if (busy || managerOnly) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*");
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/*"});
+        intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try { startActivityForResult(intent, PICK_MEDIA); }
@@ -239,42 +402,88 @@ public final class OfflineVoskActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != PICK_MEDIA) return;
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        sourceUri = data.getData();
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            if (fileEntry && sourceUri == null) finish();
+            else if (sourceUri != null) reportFileSelectionIssue("파일 선택을 취소했습니다.");
+            return;
+        }
+        Uri candidate = data.getData();
+        if (!"content".equals(candidate.getScheme())) {
+            reportFileSelectionIssue("기기 파일 선택기에서 읽을 수 있는 영상·오디오를 선택해 주세요.");
+            return;
+        }
         if ((data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
             try {
-                getContentResolver().takePersistableUriPermission(sourceUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getContentResolver().takePersistableUriPermission(candidate, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } catch (SecurityException ignored) { /* The provider may grant only temporary access. */ }
         }
-        sourceName = displayName(sourceUri);
-        cues = null;
-        sourceStatus.setText(sourceName);
-        status.setText("파일을 선택했습니다. 설치된 모델로 오프라인 음성 인식을 시작할 수 있습니다.");
-        captionPreview.setText("아직 이 파일의 인식 결과가 없습니다.");
-        render();
+        checkSelectedFile(candidate);
     }
 
-    private String displayName(Uri uri) {
-        try (Cursor cursor = getContentResolver().query(uri,
-                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) {
-                String value = cursor.getString(0);
-                if (value != null && !value.isEmpty())
-                    return value.length() > 120 ? value.substring(0, 120) : value;
-            }
-        } catch (Exception ignored) { }
-        return "선택한 미디어";
+    private void checkSelectedFile(Uri candidate) {
+        cancelled.set(false);
+        cancellable = true;
+        switchMode.setVisibility(View.GONE);
+        setBusy(true);
+        status.setText("파일 길이와 음성 트랙을 확인하고 있습니다…");
+        worker.execute(() -> {
+            try {
+                MediaChunks.Info info = new MediaChunks(getApplicationContext()).inspect(candidate, cancelled::get);
+                if (!info.hasAudio) throw new IllegalArgumentException("음성 트랙이 있는 영상·오디오를 선택해 주세요.");
+                if (info.durationMs > OfflineVoskTranscriber.MAX_FILE_US / 1000L) {
+                    runOnUiThread(() -> {
+                        if (destroyed || cancelled.get()) return;
+                        reportFileSelectionIssue("로컬 AI는 최대 60분까지 지원합니다. 짧은 파일을 선택하거나 생성 방식을 변경해 주세요.");
+                        switchMode.setVisibility(View.VISIBLE);
+                    });
+                    return;
+                }
+                runOnUiThread(() -> {
+                    if (destroyed || cancelled.get()) return;
+                    sourceUri = candidate;
+                    sourceName = info.displayName;
+                    sourceDurationMs = info.durationMs;
+                    result = null;
+                    showSelectedFile();
+                    captionPreview.setText("아직 이 파일의 인식 결과가 없습니다.");
+                });
+            } catch (InterruptedException error) {
+                reportFileSelectionIssue("파일 확인을 중단했습니다. 다시 선택할 수 있습니다.");
+            } catch (Exception error) {
+                reportFileSelectionIssue("파일을 준비하지 못했습니다. " + readable(error));
+            } finally { runOnUiThread(() -> { if (!destroyed) setBusy(false); }); }
+        });
+    }
+
+    private void showSelectedFile() {
+        sourceStatus.setText(getString(R.string.offline_file_summary, sourceName, durationLabel(sourceDurationMs)));
+        status.setText("파일을 선택했습니다. 모델과 파일을 확인한 뒤 자막 생성을 시작하세요.");
+    }
+
+    private void reportFileSelectionIssue(String text) {
+        runOnUiThread(() -> {
+            if (!destroyed) status.setText(sourceUri == null ? text : text + " 기존에 준비한 파일을 유지합니다.");
+        });
+    }
+
+    private static String durationLabel(long durationMs) {
+        long seconds = durationMs / 1_000L;
+        return String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
     }
 
     private void runTranscription() {
         if (busy || sourceUri == null) return;
         OfflineModelCatalog.Spec spec = selected();
-        File model = installer.installedModel(spec);
+        File model = spec == null ? null : installer.installedModel(spec);
         if (model == null) { status.setText("먼저 언어 모델을 다운로드해 주세요."); return; }
         Uri source = sourceUri;
+        String name = sourceName;
+        long durationMs = sourceDurationMs;
         lastProgress = -1;
         cancelled.set(false);
-        cues = null;
+        result = null;
+        cancellable = true;
+        switchMode.setVisibility(View.GONE);
         setBusy(true);
         captionPreview.setText("AI가 음성을 분석하고 있습니다…");
         worker.execute(() -> {
@@ -289,41 +498,77 @@ public final class OfflineVoskActivity extends Activity {
                 OfflineModelInstaller.requireNotCancelled(cancelled);
                 runOnUiThread(() -> {
                     if (destroyed) return;
-                    cues = transcript;
-                    captionPreview.setText(transcript.length() + "개 자막을 생성했습니다.\n"
-                            + (transcript.length() > 0 ? transcript.optJSONObject(0).optString("original") : "음성이 인식되지 않았습니다. 다른 언어 모델 또는 오디오 파일을 확인하세요."));
-                    status.setText("로컬 음성 인식 완료 · 편집이 가능한 자막으로 저장할 수 있습니다.");
+                    if (cancelled.get()) {
+                        captionPreview.setText("인식을 중단했습니다. 처음부터 다시 시작할 수 있습니다.");
+                        status.setText("로컬 음성 인식을 중단했습니다.");
+                        return;
+                    }
+                    result = new LocalResult(source, name, durationMs, spec, transcript);
+                    showTranscript(transcript);
                 });
             } catch (InterruptedException error) {
-                message("로컬 음성 인식을 중단했습니다. 미완료 결과는 저장하지 않았습니다.");
+                transcriptionFailed("로컬 음성 인식을 중단했습니다. 처음부터 다시 시작할 수 있습니다.");
             } catch (Exception error) {
-                message("로컬 음성 인식 실패: " + readable(error));
+                transcriptionFailed("로컬 음성 인식 실패: " + readable(error));
             } finally { runOnUiThread(() -> { if (!destroyed) setBusy(false); }); }
+        });
+    }
+
+    private void showTranscript(JSONArray transcript) {
+        if (transcript.length() == 0) {
+            captionPreview.setText("인식된 자막이 없습니다.");
+            status.setText("음성이 인식되지 않았습니다. 파일의 음성과 모델 언어를 확인하거나 다른 파일로 다시 시도해 주세요.");
+            return;
+        }
+        captionPreview.setText(transcript.length() + "개 자막을 생성했습니다.\n" + transcript.optJSONObject(0).optString("original"));
+        status.setText("로컬 음성 인식 완료 · 편집이 가능한 자막으로 저장할 수 있습니다.");
+    }
+
+    private void transcriptionFailed(String text) {
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            captionPreview.setText("저장할 자막이 없습니다.");
+            status.setText(text);
         });
     }
 
     private void save() {
-        if (busy || cues == null || cues.length() == 0) return;
-        JSONArray snapshot = cues;
-        String name = "오프라인 자막 · " + selected().title + " · " + (sourceName == null ? "음성" : sourceName);
-        setBusy(true);
-        status.setText("인식된 자막을 작업 기록에 저장 중…");
+        if (busy || result == null || result.cues.length() == 0) return;
+        LocalResult snapshot = result;
+        String name = "오프라인 자막 · " + snapshot.model.title + " · " + (snapshot.name == null ? "음성" : snapshot.name);
+        Context context = getApplicationContext();
+        CompletableFuture<String> pending = new CompletableFuture<>();
+        observeSave(pending);
         worker.execute(() -> {
-            try (JobStore store = new JobStore(getApplicationContext())) {
-                String id = store.importCues(name, snapshot, sourceUri.toString());
-                runOnUiThread(() -> {
-                    if (destroyed) return;
-                    setResult(RESULT_OK, new Intent().putExtra("jobId", id));
-                    finishing = true;
-                    finish();
-                });
-            } catch (Exception error) {
-                message("자막 작업 저장에 실패했습니다: " + readable(error));
-            } finally { runOnUiThread(() -> { if (!destroyed) setBusy(false); }); }
+            try {
+                String id;
+                try (JobStore store = new JobStore(context)) {
+                    id = store.importOfflineCues(name, snapshot.cues, snapshot.source.toString(), snapshot.model, snapshot.durationMs);
+                }
+                pending.complete(id);
+            } catch (Exception error) { pending.completeExceptionally(error); }
         });
     }
 
-    private String readable(Exception error) {
+    private void observeSave(CompletableFuture<String> pending) {
+        saveJob = pending;
+        setBusy(true);
+        status.setText("인식된 자막을 작업 기록에 저장 중…");
+        pending.whenComplete((id, error) -> runOnUiThread(() -> {
+            if (destroyed) return;
+            saveJob = null;
+            if (error != null) {
+                status.setText(getString(R.string.offline_caption_save_failed, readable(error)));
+                setBusy(false);
+                return;
+            }
+            setResult(RESULT_OK, new Intent().putExtra("jobId", id));
+            finishing = true;
+            finish();
+        }));
+    }
+
+    private String readable(Throwable error) {
         String value = error.getMessage();
         return value == null || value.isEmpty() ? "기기의 저장 공간 또는 파일 형식을 확인해 주세요." :
                 value.substring(0, Math.min(130, value.length()));
@@ -331,29 +576,33 @@ public final class OfflineVoskActivity extends Activity {
 
     private void closeRequested() {
         if (busy) {
-            cancelled.set(true);
-            status.setText("진행 중인 작업의 중단을 요청했습니다. 중단 후 닫아 주세요.");
+            if (cancellable) cancelWork(modelDownload ? modelOperation : status);
             return;
         }
-        if (cues != null && cues.length() > 0 && !finishing) {
+        confirmUnsaved(this::finish);
+    }
+
+    private void confirmUnsaved(Runnable onConfirmed) {
+        if (result != null && result.cues.length() > 0 && !finishing) {
             new AlertDialog.Builder(this).setTitle("저장하지 않은 자막")
                     .setMessage("오프라인 인식 결과를 작업 기록에 저장하지 않고 닫을까요?")
                     .setNegativeButton("취소", null)
-                    .setPositiveButton("저장 없이 닫기", (dialog, which) -> finish()).show();
-        } else finish();
+                    .setPositiveButton("저장 없이 닫기", (dialog, which) -> onConfirmed.run()).show();
+        } else onConfirmed.run();
     }
 
     @Override public void onBackPressed() { closeRequested(); }
 
     @Override protected void onStop() {
-        if (busy) cancelled.set(true);
+        if (cancellable) cancelled.set(true);
         super.onStop();
     }
 
     @Override protected void onDestroy() {
         destroyed = true;
         cancelled.set(true);
-        worker.shutdownNow();
+        if (saveJob == null) worker.shutdownNow();
+        else worker.shutdown();
         super.onDestroy();
     }
 }

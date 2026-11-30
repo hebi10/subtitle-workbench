@@ -22,7 +22,6 @@ test('1-B guide is conditional, non-destructive, and uses real native entry poin
   assert.match(js, /localStorage\.setItem\(FIRST_RUN_GUIDE_KEY, 'dismissed'\)/);
   assert.match(js, /if \(!initialViewSet\) await show\(jobs\.length \? 'jobs' : 'video'\)/);
   assert.match(js, /if \(\$\('pickVideo'\)\.disabled\)/);
-  assert.match(js, /void openSettings\(\)/);
   assert.match(js, /\$\('openOnDevice'\)\.focus\(\)/);
   assert.match(js, /\$\('openOfflineModel'\)\.focus\(\)/);
   assert.match(html, /id="navJobs"[^>]*aria-controls="jobsView"[^>]*aria-current="page"/);
@@ -38,7 +37,8 @@ test('1-B does not create a new backend or expose secrets in guide copy', async 
   const guide = html.slice(html.indexOf('id="firstRunGuide"'), html.indexOf('</section>', html.indexOf('id="firstRunGuide"')));
   assert.doesNotMatch(guide, /sk-[a-z0-9]|API_KEY=|Bearer /i);
   assert.match(guide, /개인 API 없이/);
-  assert.match(guide, /테스트 서버 연결/);
+  assert.match(guide, /로컬 AI 또는 개인 API/);
+  assert.match(guide, /개인 API는 별도 사용료/);
 });
 
 

@@ -23,6 +23,7 @@ import javax.net.ssl.HttpsURLConnection;
 /** App-private, checksum-verified, transactional model installer with zip-slip protections. */
 final class OfflineModelInstaller {
     interface Progress { void update(String message, long complete, long total); }
+    static final String DOWNLOAD_PHASE = "모델 다운로드 중";
     private static final int BUFFER = 32 * 1024;
     private static final int MAX_FILES = 4096;
     private static final String PROOF = ".model-sha256";
@@ -78,7 +79,7 @@ final class OfflineModelInstaller {
         if (!base.isDirectory() && !base.mkdirs()) throw new IOException("모델 보관 폴더를 만들 수 없습니다.");
         if (cache.getUsableSpace() < spec.minUsableBytes || base.getUsableSpace() < spec.minUsableBytes) {
             throw new IOException("로컬 AI 모델을 위해 저장 공간을 확보해 주세요. 권장 여유 공간 "
-                    + (spec.minUsableBytes / (1024 * 1024)) + "MB");
+                    + (spec.minUsableBytes / (1024 * 1024)) + " MiB");
         }
         String random = UUID.randomUUID().toString();
         File part = new File(cache, "vosk-model-" + random + ".zip");
@@ -146,10 +147,11 @@ final class OfflineModelInstaller {
                         if (received > OfflineModelCatalog.MAX_DOWNLOAD_BYTES) throw new IOException("모델 파일 크기 제한을 초과했습니다.");
                         digest.update(block, 0, count);
                         output.write(block, 0, count);
-                        callback.update("모델 다운로드 중", received, reported > 0 ? reported : spec.approximateMegabytes * 1024L * 1024L);
+                        callback.update(DOWNLOAD_PHASE, received, reported);
                     }
                     output.getFD().sync();
                 }
+                callback.update("모델 SHA-256 확인 중", 0, 0);
                 StringBuilder hash = new StringBuilder(64);
                 for (byte byteValue : digest.digest()) hash.append(String.format(Locale.ROOT, "%02x", byteValue & 0xff));
                 if (!spec.sha256.equals(hash.toString())) throw new IOException("다운로드한 AI 모델의 무결성 검증에 실패했습니다.");

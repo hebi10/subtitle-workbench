@@ -32,7 +32,6 @@ test('2-A separates file, microphone, and Vosk without changing Native IDs', asy
   assert.match(view, /id="fileSourceHeading">파일에서 자막 만들기/);
   assert.match(view, /id="microphoneHeading">마이크 자막/);
   assert.match(view, /id="connectionCard"[^>]*data-state="missing"/);
-  assert.match(js, /\$\('connectionCard'\)\.dataset\.state = !connection\.hasKey/);
   assert.match(js, /pickVideo/);
   assert.match(css, /#videoView \.es2-input-options/);
   assert.match(css, /#videoView \.offline-source/);
@@ -88,7 +87,7 @@ test('2-A real browser has usable file action, source cards and original native 
     assert.equal(await page.locator('#firstRunGuide').isVisible(), false, 'existing jobs hide onboarding');
     assert.equal(await page.locator('#connectionCard').getAttribute('data-state'), 'saved');
     assert.equal(await page.locator('#sourceChoices').isVisible(), true);
-    assert.match(await page.locator('#chooseFileStatus').innerText(), /연결 저장됨/);
+    assert.match(await page.locator('#chooseFileStatus').innerText(), /개인 (OpenAI )?API|연결 저장됨/);
     assert.match(await page.locator('#cloudLiveEntryStatus').innerText(), /전송·요금/);
     await page.locator('#chooseFile').click();
     assert.equal(await page.locator('#pickVideo').evaluate(node => node === document.activeElement),
@@ -122,14 +121,17 @@ test('2-A real browser has usable file action, source cards and original native 
         }
       }
     }
-    await page.locator('#openConnection').click();
+    await page.locator('#changeFileGeneration').click();
     assert.equal(await page.locator('#settingsView').isVisible(), true);
+    assert.equal(await page.locator('#fileGenerationPersonal').isChecked(), true);
+    await page.locator('#settingsOpenConnection').click();
+    assert.equal(await page.locator('#apiSettings').evaluate(node => node.open), true);
     await page.locator('#navVideo').click();
     if (!(await page.locator('#videoView .local-offline-entry').evaluate(node => node.open))) {
       await page.locator('#videoView .local-offline-entry > summary').click();
     }
     await page.locator('#openOfflineModel').click();
-    await page.waitForFunction(() => window.mockNative.calls.some(c => c.method === 'openOfflineModel'));
+    await page.waitForFunction(() => window.mockNative.calls.some(c => c.method === 'openLocalModelManager'));
     assert.deepEqual(await page.locator('.app-nav button').allTextContents(), ['영상 추가','작업','결과','설정']);
     await context.close();
   } finally {
@@ -138,7 +140,7 @@ test('2-A real browser has usable file action, source cards and original native 
   }
 });
 
-test('UI-09-C identifies API prerequisites without changing original launch gates', { skip: !enabled }, async () => {
+test('UI-09-C directs first-use file setup to generation preferences while keeping import available', { skip: !enabled }, async () => {
   const routes = {
     '/': 'android/web/index.html', '/app.js': 'android/web/app.js',
     '/styles.css': 'android/web/styles.css', '/editorial-mark-white.png': 'android/web/editorial-mark-white.png',
@@ -171,16 +173,16 @@ test('UI-09-C identifies API prerequisites without changing original launch gate
       window.nativeEvent({ type: 'status' });
     });
     await page.waitForFunction(() => document.querySelector('#pickVideo').disabled);
-    assert.match(await page.locator('#chooseFileStatus').innerText(), /API 연결 필요/);
     assert.match(await page.locator('#cloudLiveEntryStatus').innerText(), /연결 필요/);
     assert.equal(await page.locator('#importSubtitles').isEnabled(), true, 'existing subtitle import is API-free');
     assert.equal(await page.locator('#openOnDevice').isEnabled(), true, 'device microphone remains available');
     assert.equal(await page.locator('#openOfflineModel').isEnabled(), true, 'Vosk management remains available');
     await page.locator('#chooseFile').click();
     await page.locator('#settingsView').waitFor({ state: 'visible' });
-    assert.equal(await page.locator('#apiSettings').getAttribute('open'), '');
+    assert.equal(await page.locator('#fileGenerationLocal').isVisible(), true);
+    assert.equal(await page.locator('#fileGenerationPersonal').isVisible(), true);
     assert.equal(await page.evaluate(() => window.mockNative.calls.some(c => c.method === 'pickVideo')),
-      false, 'connection needed: must not launch picker');
+      false, 'a generation mode has to be chosen before launching the picker');
     await page.locator('#navVideo').click();
     await page.evaluate(() => {
       window.mockNative.jobs.splice(0);

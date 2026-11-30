@@ -2409,7 +2409,7 @@ main > section > .page-description { margin: 0 0 12px; font-size: 13px; line-hei
 #settingsView .settings-group > summary > .settings-row-title {
   grid-column: 2; margin: 0; font-size: 15px; font-weight: 700; color: var(--es-ink);
 }
-#settingsView .settings-group > summary > :is(#apiSettingsSummary,#defaultSettingsSummary) {
+#settingsView .settings-group > summary > :is(#fileGenerationSummary,#apiSettingsSummary,#defaultSettingsSummary) {
   grid-column: 2; margin: 0; min-width: 0; color: var(--es-muted); font-size: 12px;
 }
 #settingsView .settings-group > summary::after {
@@ -2684,3 +2684,10 @@ main > section > .page-description { margin: 0 0 12px; font-size: 13px; line-hei
 }
 #resultsView #resultBrowseHint { margin: 0 8px 6px; font-size: 12px; }
 #resultsView .result-browse .result-quick-list { margin: 0; padding: 0 8px 8px; }
+
+#fileGenerationSettings { margin-bottom: var(--es2-space-3); }
+#settingsView .file-generation-choices { border: 0; padding: 0; margin-inline: 0; min-inline-size: 0; gap: 0; }
+#settingsView .file-generation-choices label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px; padding: 10px 0; min-height: 48px; color: var(--es-ink); }
+#settingsView .file-generation-choices input { width: 20px; height: 20px; margin: 0; accent-color: var(--es-ink); }
+.file-generation-choices label span { display: grid; gap: 4px; }
+.file-generation-choices small { font-size: 13px; color: var(--es-muted); }

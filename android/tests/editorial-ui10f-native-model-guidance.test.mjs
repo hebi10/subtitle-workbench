@@ -36,7 +36,7 @@ test('UI-10-F3 Vosk model metadata, integrity, local processing and cancellation
   assert.match(ui, /model\.approximateMegabytes/);
   assert.match(ui, /SHA-256 검사를 통과한 설치 모델/);
   assert.match(ui, /중단'은 일시정지가 아니며/);
-  assert.match(ui, /cancel\.setEnabled\(busy\)/);
+  assert.match(ui, /cancel\.setEnabled\(busy && cancellable\)/);
   assert.match(ui, /installer\.installedModel/);
   assert.match(ui, /원본은 복사하지 않고/);
   assert.match(installer, /SHA-256|sha256/i);

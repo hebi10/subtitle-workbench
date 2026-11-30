@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
+import { extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const require = createRequire(import.meta.url);
+const enabled = Boolean(process.env.PLAYWRIGHT_MODULE);
+const routes = new Map([
+  ['/', 'android/web/index.html'],
+  ...['styles.css', 'app.js', 'editorial-mark-white.png'].map(name => ['/' + name, 'android/web/' + name]),
+  ...['core.js', 'subtitle-editor.js', 'edit-history.js', 'subtitle-player.js'].map(name => ['/shared/' + name, 'src/' + name]),
+]);
+const projectFile = file => new URL('../../' + file, import.meta.url);
+
+async function withFixture(callback) {
+  const server = createServer(async (request, response) => {
+    const file = routes.get(new URL(request.url, 'http://localhost').pathname);
+    if (!file) { response.writeHead(404).end(); return; }
+    const type = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.png': 'image/png' }[extname(file)];
+    try {
+      response.setHeader('Content-Type', type + (type === 'image/png' ? '' : '; charset=utf-8'));
+      response.end(await readFile(projectFile(file)));
+    } catch { response.writeHead(500).end(); }
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  let browser;
+  try {
+    const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
+    const channel = process.env.BROWSER_CHANNEL;
+    browser = await chromium.launch({ headless: true, ...(channel ? { channel } : {}) });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'ko-KR' });
+    page.setDefaultTimeout(15000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript({ path: fileURLToPath(projectFile('android/web/mock-bridge.js')) });
+    await page.goto('http://127.0.0.1:' + server.address().port + '/');
+    await page.waitForFunction(() => window.mockNative?.calls.some(call => call.method === 'status'));
+    await callback(page);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    await new Promise(done => server.close(done));
+  }
+}
+
+test('new users prepare a local language once and select a file without a cloud request', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.evaluate(() => {
+      window.mockNative.jobs = [];
+      window.mockNative.hasPersonalKey = false;
+      window.mockNative.fileGeneration = { mode: 'unset', model: { id: 'ko', label: '한국어', installed: false } };
+      window.nativeEvent({ type: 'status' });
+    });
+    await page.locator('#navVideo').click();
+    await page.locator('#openConnection').getByText('생성 방식 선택').waitFor();
+    await page.locator('#openConnection').click();
+    const summary = await page.locator('#fileGenerationSummary').boundingBox();
+    assert.ok(summary && summary.width >= 100, 'settings status must have room for a full label');
+    await page.locator('#fileGenerationLocal').check();
+    await page.locator('#fileGenerationModel').getByText('모델 다운로드').waitFor();
+    await page.reload();
+    await page.locator('#navSettings').click();
+    await page.waitForFunction(() => document.getElementById('fileGenerationLocal').checked);
+    await page.locator('#fileGenerationModel').getByText('모델 다운로드').waitFor();
+    await page.locator('#fileGenerationModel').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openLocalModelManager'));
+    await page.evaluate(() => {
+      window.mockNative.fileGeneration.model.installed = true;
+      window.nativeEvent({ type: 'status' });
+    });
+    await page.locator('#navVideo').click();
+    await page.waitForFunction(() => !document.getElementById('pickVideo').disabled);
+    await page.locator('#pickVideo').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'pickLocalVideo'));
+    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => ['pickVideo', 'checkConnection', 'resume'].includes(call.method))), false);
+    assert.match(await page.locator('#fileCapacity').textContent(), /60분/);
+    assert.equal(await page.locator('#importSubtitles').isEnabled(), true);
+  });
+});
+
+test('the main personal action and the explicit test server action keep their destinations separate', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.evaluate(() => {
+      window.mockNative.fileGeneration = { mode: 'personal', model: null };
+      window.mockNative.cloudMode = 'relay';
+      window.mockNative.reviewRelay = { url: 'https://relay.example.org', hasCode: true };
+      window.nativeEvent({ type: 'status' });
+    });
+    await page.locator('#navVideo').click();
+    await page.waitForFunction(() => document.getElementById('pickVideo').disabled);
+    await page.locator('#openConnection').click();
+    await page.locator('#fileGenerationUsePersonal').click();
+    await page.locator('#navVideo').click();
+    await page.waitForFunction(() => !document.getElementById('pickVideo').disabled);
+    await page.locator('#pickVideo').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'pickVideo'));
+    assert.equal(await page.evaluate(() => window.mockNative.calls.find(call => call.method === 'pickVideo').params.cloudMode), 'personal');
+
+    await page.evaluate(() => {
+      window.mockNative.cloudMode = 'relay';
+      window.nativeEvent({ type: 'status' });
+    });
+    await page.locator('#navSettings').click();
+    await page.locator('#settingsOpenConnection').click();
+    await page.locator('#pickRelayVideo').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'pickVideo' && call.params.cloudMode === 'relay'));
+    assert.equal(await page.evaluate(() => window.mockNative.fileGeneration.mode), 'personal');
+  });
+});

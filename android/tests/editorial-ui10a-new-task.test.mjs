@@ -76,18 +76,16 @@ test('UI-10-A preserves each existing Native Bridge action and makes mode prereq
   assert.match(view, /id="firstRunGuide"[^>]*hidden/);
   assert.match(view, /<details class="first-run-requirements">/);
   assert.match(view, /개인 API 없이/);
-  assert.match(view, /테스트 서버 연결/);
+  assert.match(html, /id="pickRelayVideo"/);
   assert.match(view, /SRT·VTT·JSON은 API 없이 불러올 수 있습니다/);
   assert.match(view, /모델 다운로드에는 인터넷이 필요/);
   assert.match(css, /#videoView #firstRunGuide:not\(\[hidden\]\) \+ #sourceChoices\s*\{\s*display:\s*none/);
   assert.match(js, /firstRunDismissed \|\| jobs\.length > 0/);
   assert.match(js, /function selectSource\(mode\)/);
   assert.match(js, /function focusFileSource\(\)[\s\S]*?if \(\$\('pickVideo'\)\.disabled\)/);
-  assert.match(js, /void openSettings\(\)/);
   assert.match(js, /\$\('openOnDevice'\)\.focus\(\)/);
   assert.match(js, /\$\('openOfflineModel'\)\.focus\(\)/);
   assert.match(js, /\$\('preparedJobsHeading'\)\.hidden = prepared\.length === 0/);
-  assert.match(js, /\$\('keyHint'\)\.hidden = connection\.hasKey && !connectionError/);
   assert.match(css, /#videoView \.first-run-actions button\[aria-pressed="true"\]/);
   for (const phrase of ['7일 보관', '이번 달 $2.34', 'whisper-small-kr', '161 MB']) {
     assert.ok(!view.includes(phrase), 'do not hardcode illustrative data: ' + phrase);
@@ -103,7 +101,7 @@ test('UI-10-A first-use guide selects free paths without creating paid requests'
       window.nativeEvent({ type: 'status' });
     });
     await page.waitForFunction(() => !document.querySelector('#firstRunGuide').hidden &&
-      document.querySelector('#chooseFileStatus').textContent.includes('API 연결 필요'));
+      document.querySelector('#pickVideo').disabled);
     await page.locator('#navVideo').click();
     assert.equal(await page.locator('#firstRunGuide').isVisible(), true);
     assert.equal(await page.locator('#sourceChoices').isVisible(), false);
@@ -131,13 +129,14 @@ test('UI-10-A first-use guide selects free paths without creating paid requests'
     assert.equal(await page.locator('.local-offline-entry').evaluate(x => x.open), true);
     assert.equal(await page.locator('#guideOffline').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.evaluate(() => window.mockNative.calls.some(x =>
-      ['openOnDevice', 'openCloudLive', 'openOfflineModel', 'pickVideo'].includes(x.method))), false,
+      ['openOnDevice', 'openCloudLive', 'openLocalModelManager', 'pickVideo'].includes(x.method))), false,
       'mode selection changes focus, never starts transcription or media import');
 
     await page.locator('#guideFile').click();
     assert.equal(await page.locator('#settingsView').isVisible(), true,
-      'when no API credentials are saved, selecting file preserves connection-first routing');
-    assert.equal(await page.locator('#apiSettings').evaluate(x => x.open), true);
+      'an unset generation mode opens the saved defaults before choosing a file');
+    assert.equal(await page.locator('#fileGenerationLocal').isVisible(), true);
+    assert.equal(await page.locator('#fileGenerationPersonal').isVisible(), true);
     assert.equal(await page.evaluate(() => window.mockNative.calls.some(x => x.method === 'pickVideo')), false);
     await page.locator('#navVideo').click();
     await page.locator('#importSubtitles').click();
@@ -155,7 +154,7 @@ test('SW-DESIGN-07-E dismisses optional first-use guidance without losing focus 
         window.nativeEvent({ type: 'status' });
       });
       await page.waitForFunction(() => document.querySelector('#jobsSummary').textContent.includes('전체 0개')
-        && document.querySelector('#chooseFileStatus').textContent.includes('API 연결 필요'));
+        && document.querySelector('#pickVideo').disabled);
       await page.locator('#navVideo').click();
     };
     await emptyJobs();
@@ -170,12 +169,12 @@ test('SW-DESIGN-07-E dismisses optional first-use guidance without losing focus 
     assert.equal(await page.locator('#openOfflineModel').evaluate(node => node === document.activeElement), true);
     await page.locator('#chooseFile').click();
     assert.equal(await page.locator('#settingsView').isVisible(), true);
-    assert.equal(await page.locator('#apiSettings').evaluate(node => node.open), true);
+    assert.equal(await page.locator('#fileGenerationLocal').isVisible(), true);
     await page.locator('#navVideo').click();
     assert.equal(await page.locator('#firstRunGuide').isVisible(), false);
     assert.equal(await page.locator('#importSubtitles').isEnabled(), true);
     assert.equal(await page.evaluate(() => window.mockNative.calls.some(call =>
-      ['pickVideo', 'resume', 'openOnDevice', 'openCloudLive', 'openOfflineModel', 'checkConnection'].includes(call.method))), false);
+      ['pickVideo', 'resume', 'openOnDevice', 'openCloudLive', 'openLocalModelManager', 'checkConnection'].includes(call.method))), false);
     await page.reload();
     await page.waitForFunction(() => window.mockNative?.calls.some(item => item.method === 'status'));
     await emptyJobs();
@@ -185,7 +184,7 @@ test('SW-DESIGN-07-E dismisses optional first-use guidance without losing focus 
     await page.locator('#chooseMicrophone').click();
     assert.equal(await page.locator('#openOnDevice').evaluate(node => node === document.activeElement), true);
     assert.equal(await page.evaluate(() => window.mockNative.calls.some(call =>
-      ['pickVideo', 'resume', 'openOnDevice', 'openCloudLive', 'openOfflineModel', 'checkConnection'].includes(call.method))), false);
+      ['pickVideo', 'resume', 'openOnDevice', 'openCloudLive', 'openLocalModelManager', 'checkConnection'].includes(call.method))), false);
   });
 });
 
