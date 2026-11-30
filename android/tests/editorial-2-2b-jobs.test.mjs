@@ -31,6 +31,7 @@ test('2-B preserves navigation, state semantics, exact record counts and origina
   assert.match(css, /#jobsView \.job-status-badge/);
   assert.match(css, /#jobsView \.job-actions button\.primary/);
   assert.match(css, /#jobsView \.job-error/);
+  assert.match(css, /\.job-stage-spinner/);
   assert.match(css, /#jobsView \.job-inspection/);
   assert.doesNotMatch(css.slice(css.indexOf('Editorial Studio 2.0 · 2-B jobs')),
     /box-shadow\s*:\s*(?!none\b)\S[^;]+;/);
@@ -97,6 +98,10 @@ test('2-B real WebView layout exposes safe next actions and accurate progress', 
     assert.equal(await page.locator('#jobList .job').first().getAttribute('data-job-id'), 'running-2');
     const running = page.locator('#jobList .job[data-job-id="running-2"]');
     assert.equal(await running.locator('.job-status-badge').innerText(), '생성 중');
+    assert.equal(await running.locator('.job-stage-spinner').isVisible(), true);
+    assert.equal(await running.locator('.job-stage-spinner').getAttribute('aria-hidden'), 'true');
+    assert.equal(await paused.locator('.job-stage-spinner').count(), 0);
+    assert.equal(await running.locator('progress').getAttribute('value'), '12.5');
     assert.equal(await running.getByRole('button', { name: '일시정지', exact: true }).evaluate(x => x.classList.contains('primary')), true);
     assert.equal(await running.locator('.job-actions button').first().textContent(), '일시정지');
     const failed = page.locator('#jobList .job[data-job-id="error-2"]');
@@ -122,6 +127,22 @@ test('2-B real WebView layout exposes safe next actions and accurate progress', 
         }
       }
     }
+    await page.evaluate(() => {
+      const job = window.mockNative.jobs.find(item => item.id === 'running-2');
+      job.stage = 'translating';
+      job.progress.message = '번역 API 응답 대기';
+      window.nativeEvent({ type: 'status' });
+    });
+    await running.getByText('번역 API 응답 대기').waitFor();
+    assert.equal(await running.locator('.job-stage-spinner').isVisible(), true);
+    assert.equal(await running.locator('progress').getAttribute('value'), '12.5');
+
+    await page.evaluate(() => {
+      window.mockNative.jobs.find(item => item.id === 'running-2').status = 'paused';
+      window.nativeEvent({ type: 'status' });
+    });
+    await running.locator('.job-status-badge').filter({ hasText: '일시정지' }).waitFor();
+    assert.equal(await running.locator('.job-stage-spinner').count(), 0);
     await context.close();
   } finally {
     await browser?.close();

@@ -45,6 +45,17 @@ test('2-A separates file, microphone, and Vosk without changing Native IDs', asy
   assert.match(css, /#videoView #firstRunGuide:not\(\[hidden\]\) \+ #sourceChoices/);
 });
 
+test('fresh microphone attempts never reuse the recognizer that owned an earlier listener', async () => {
+  const activity = await readFile(join(root,
+    'android/app/src/main/java/com/haebi/subtitle/OnDeviceRecognitionActivity.java'), 'utf8');
+  const begin = activity.slice(activity.indexOf('private void startListening()'), activity.indexOf('private void stopListening()'));
+  assert.match(begin, /recognizer = SpeechRecognizer\.createOnDeviceSpeechRecognizer\(this\);\s*recognizer\.setRecognitionListener/);
+  assert.match(begin, /catch \(RuntimeException error\) \{\s*endListening\(true\)/);
+  assert.match(activity, /SpeechRecognizer finished = recognizer;\s*recognizer = null;[\s\S]*?finished\.destroy\(\)/);
+  assert.match(activity, /private void cancelListening\(String message\) \{\s*if \(!recognizing\) return;\s*endListening\(true\)/);
+  assert.match(activity, /modelRecognizer\.checkRecognitionSupport\(/);
+});
+
 test('2-A real browser has usable file action, source cards and original native actions', { skip: !enabled }, async () => {
   const routes = {
     '/': 'android/web/index.html', '/app.js': 'android/web/app.js',
