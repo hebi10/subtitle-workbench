@@ -35,12 +35,16 @@ export async function requestTranscription({ audioBlob, fileName, settings, sign
   return withExactSecretRedaction(() => response.json(), settings.apiKey);
 }
 
+export function isCompletedTranslation(subtitle) {
+  return ['translated', 'edited'].includes(subtitle?.status) && Boolean(cleanTranslation(subtitle.translated));
+}
+
 export async function translateSubtitles({ subtitles, settings, signal, onProgress, onCheckpoint, resume = false }) {
   const targetLanguage = settings.targetLanguage || 'ko';
   const batchSize = Math.max(1, Math.floor(Number(settings.translationBatchSize) || OPENAI_DEFAULTS.translationBatchSize));
   const result = subtitles.map((subtitle) => ({ ...subtitle }));
   const pending = result.map((subtitle, index) => ({ subtitle, index }))
-    .filter(({ subtitle }) => !resume || !(['translated', 'edited'].includes(subtitle.status) && cleanTranslation(subtitle.translated)));
+    .filter(({ subtitle }) => !resume || !isCompletedTranslation(subtitle));
   const batches = [];
   for (let index = 0; index < pending.length; index += batchSize) batches.push(pending.slice(index, index + batchSize));
 
@@ -49,7 +53,7 @@ export async function translateSubtitles({ subtitles, settings, signal, onProgre
     signal?.throwIfAborted();
     const batch = batches[batchIndex];
     onProgress?.({ batchIndex, batchCount: batches.length, done });
-    await translateBatchWithFallback({
+    await translateAndCheckpointBatch({
       batch: batch.map(({ subtitle }) => subtitle),
       targetLanguage, settings, signal,
       onResult: (offset, translated) => {
@@ -91,29 +95,21 @@ export function extractResponseText(payload) {
   return '';
 }
 
-async function translateBatchWithFallback({ batch, targetLanguage, settings, signal, onResult }) {
+async function translateAndCheckpointBatch({ batch, targetLanguage, settings, signal, onResult }) {
   signal?.throwIfAborted();
   let translated;
   try {
     translated = await translateBatch({ batch, targetLanguage, settings, signal });
   } catch (error) {
     if (error?.name === 'AbortError' || error?.isApiError) throw error;
-    if (batch.length <= 1) {
-      await onResult(0, batch.map((subtitle) => markTranslationFailed(subtitle, error.message)));
-      return;
-    }
-    const fallbackSize = batch.length > 5 ? 5 : 1;
-    for (let index = 0; index < batch.length; index += fallbackSize) {
-      await translateBatchWithFallback({
-        batch: batch.slice(index, index + fallbackSize), targetLanguage, settings, signal,
-        onResult: (offset, items) => onResult(index + offset, items),
-      });
-    }
+    // A rejected or unreadable model result may have already incurred usage for this batch.
+    await onResult(0, batch.map((subtitle) => markTranslationFailed(subtitle, error.message)));
     return;
   }
 
   // Preserve valid siblings before retrying missing IDs. A later request may fail or be cancelled.
   await onResult(0, translated);
+  if (!translated.some(isCompletedTranslation)) return;
   for (const [index, subtitle] of translated.entries()) {
     if (!isMissingTranslationFailure(subtitle)) continue;
     signal?.throwIfAborted();
@@ -275,10 +271,14 @@ async function apiFetch(path, { method, headers = {}, body, settings, signal }) 
       if (response) {
         if (response.ok) return response;
         const detail = await formatApiError(response);
-        failure = new Error(detail.message);
+        const translationOutcomeUncertain = path === '/responses' &&
+          (response.status === 408 || (response.status >= 500 && response.status !== 503));
+        failure = new Error(translationOutcomeUncertain
+          ? `${detail.message} · 서버 처리 여부를 확인할 수 없습니다. 이어서 요청하면 추가 비용이 발생할 수 있습니다.`
+          : detail.message);
         failure.status = response.status;
         const quota = ['insufficient_quota', 'billing_hard_limit_reached', 'billing_not_active', 'usage_limit_reached'].includes(detail.code);
-        failure.retryable = (response.status === 429 && !quota) || response.status >= 500;
+        failure.retryable = !translationOutcomeUncertain && ((response.status === 429 && !quota) || response.status >= 500);
         failure.retryAfterMs = parseRetryAfter(response.headers?.get('Retry-After'));
       }
 

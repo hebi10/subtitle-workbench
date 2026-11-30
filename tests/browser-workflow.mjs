@@ -114,7 +114,7 @@ try {
       return Response.json({ error: { message: 'Fixture unauthorized', type: 'authentication_error' } }, { status: 401 });
     }
     if (url.pathname.endsWith('/audio/transcriptions')) {
-      if (io.mode === 'partial-translation') {
+      if (io.mode === 'partial-translation' || (io.mode === 'resolved-partial' && io.fileName.includes('cue-partial'))) {
         return Response.json({ segments: Array.from({ length: 31 }, (_, i) => ({ start: i * 0.25, end: (i + 1) * 0.25, text: 'Line ' + i + '.' })) });
       }
       return Response.json({ text: 'Hello world', segments: [{ start: 0, end: 2, text: 'Hello world' }] });
@@ -125,7 +125,11 @@ try {
     if (io.mode === 'partial-translation' && subtitles.some(({ text }) => text === 'Line 30.')) {
       return Response.json({ error: { message: 'Fixture denied' } }, { status: 401 });
     }
-    return Response.json({ output_text: JSON.stringify({ translations: subtitles.map(({ id }) => ({ id, translated: '안녕하세요 세계' })) }) });
+    return Response.json({ output_text: JSON.stringify({ translations: subtitles.map(({ id, text }) => ({
+      id,
+      translated: (io.mode === 'resolved-partial' && text === 'Line 30.') || io.mode === 'resolved-no-translations'
+        ? '[번역 불가]' : '안녕하세요 세계',
+    })) }) });
   };
 
   await import('../src/app.js');
@@ -267,6 +271,9 @@ try {
     assert(resultOptions().length === before + 1, 'completed transcription must be retained');
     assertDownloadName('recover');
     assert(!$('#translationRecovery').hidden, 'translation retry guidance must be visible');
+    assert($('#runPanel').dataset.runState === 'partial', 'preserved originals must report translation incomplete');
+    assert(/완료 0개 · 번역 미완료 1개 · 실패 0개/.test($('#batchSummary').textContent), 'recoverable provider error must count as incomplete');
+    assert(/번역 완료 0개 · 남은 자막 1개/.test($('#translationRecoveryText').textContent), 'recovery must report the count when no translations succeeded');
     const id = $('#jobResultSelect').value;
     const transcriptions = io.transcriptions;
     io.mode = 'success';
@@ -293,6 +300,53 @@ try {
     assert($('#translationRecovery').hidden, 'recovery must finish after remaining line');
   });
 
+  await check('returned cue failures remain incomplete on first generation and retry only unresolved cues', async () => {
+    const before = resultOptions().length;
+    await runBatch(['cue-partial.mp4'], 'resolved-partial');
+    assert($('#runPanel').dataset.runState === 'partial', 'a provider response with failed cue IDs must not mark the run complete');
+    assert($('[data-step="translate"]').dataset.status !== 'done' && $('[data-step="done"]').dataset.status !== 'done', 'failed cues must leave the translation and completion steps unfinished');
+    assert(/완료 0개 · 번역 미완료 1개 · 실패 0개/.test($('#batchSummary').textContent), 'the partial result must not count as a completed file');
+    assert(/번역 완료 30개 · 남은 자막 1개/.test($('#translationRecoveryText').textContent), 'the recovery panel must announce completed and remaining cue counts');
+    assert(translated().value === '안녕하세요 세계', 'successful sibling cues must be preserved');
+    translated().value = '직접 수정한 기존 번역';
+    change(translated());
+    const transcriptions = io.transcriptions;
+    const inputs = io.translationInputs.length;
+    io.mode = 'success';
+    $('#retryTranslationButton').click();
+    await waitFor(() => $('#cancelButton').disabled, 'resolved cue retry completion');
+    assert(io.transcriptions === transcriptions && resultOptions().length === before + 1, 'retry must update only the current saved result and skip transcription');
+    assert(io.translationInputs.slice(inputs).flat().join(',') === 'Line 30.', 'retry must only submit the unresolved cue');
+    assert($('#translationRecovery').hidden && $('#runPanel').dataset.runState === 'done', 'successful recovery must mark translation complete');
+    assert(translated().value === '직접 수정한 기존 번역', 'retry must preserve existing edited translation');
+    assert(/완료 1개 · 번역 미완료 0개/.test($('#batchSummary').textContent), 'successful retry must update the current batch result');
+  });
+
+  await check('batch counts incomplete translation alongside completed files and retains its next action', async () => {
+    await runBatch(['batch-first.mp4', 'batch-cue-partial.mp4', 'batch-last.mp4'], 'resolved-partial');
+    assert(/완료 2개 · 번역 미완료 1개 · 실패 0개 · 미처리 0개/.test($('#batchSummary').textContent), 'batch must classify each actual outcome');
+    assert($('#runPanel').dataset.runState === 'partial' && $('[data-step="done"]').dataset.status !== 'done', 'batch with incomplete translation must retain an incomplete run state');
+    const partial = resultOptions().find((option) => option.textContent.includes('batch-cue-partial.mp4'));
+    assert(partial?.textContent.includes('번역 미완료'), 'the partial file must be identifiable among completed results');
+    chooseResult(partial.value);
+    assert($('#runPanel').dataset.runState === 'partial' && !$('#retryTranslationButton').disabled && !$('#translationRecovery').hidden, 'selecting the stored file must show incomplete state and enable recovery');
+    chooseResult(firstId);
+    assert($('#runPanel').dataset.runState === 'done' && $('[data-step="translate"]').dataset.status !== 'failed', 'selecting an already-completed file must clear the previous failed stage');
+  });
+
+  await check('zero successful translations stay incomplete and translation-off generation succeeds', async () => {
+    await runBatch(['all-cues-untranslated.mp4'], 'resolved-no-translations');
+    assert($('#runPanel').dataset.runState === 'partial' && /번역 완료 0개 · 남은 자막 1개/.test($('#translationRecoveryText').textContent), 'a completed API request is insufficient when all cue translations fail');
+    const inputs = io.translationInputs.length;
+    $('#translationEnabled').checked = false;
+    change($('#translationEnabled'));
+    await runBatch(['original-only.mp4']);
+    assert($('#runPanel').dataset.runState === 'done' && $('#translationRecovery').hidden, 'original-only generation must report completion');
+    assert(io.translationInputs.length === inputs, 'translation-off generation must not call the translator');
+    $('#translationEnabled').checked = true;
+    change($('#translationEnabled'));
+  });
+
   await check('cancelling translation retains downloadable original', async () => {
     const before = resultOptions().length;
     const pending = io.pending;
@@ -305,6 +359,7 @@ try {
     assert(resultOptions().length === before + 1, 'original must survive cancellation');
     assertDownloadName('cancel-translation');
     assert(!$('#translationRecovery').hidden, 'cancelled translation must be retryable');
+    assert(/완료 0개 · 번역 미완료 1개 · 실패 0개 · 미처리 0개/.test($('#batchSummary').textContent), 'cancelled translation with saved originals must count as incomplete');
   });
   await check('media attachment preserves edits and association across results', async () => {
     chooseResult(firstId);

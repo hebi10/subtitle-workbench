@@ -606,6 +606,21 @@ test('upstream success and failure preserve status, body, safe Content-Type, and
   }
 });
 
+test('Worker exposes upstream Retry-After to allowed browsers without exposing other headers', async () => {
+  const response = await handleProxyRequest(createRequest('/responses'), DEFAULT_ENV, {
+    fetchImpl: successfulFetch('{}', {
+      status: 429,
+      headers: { 'Retry-After': '120', 'X-Request-Id': 'private-info' },
+    }),
+  });
+
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('Retry-After'), '120');
+  assert.equal(response.headers.get('Access-Control-Expose-Headers'), 'Retry-After');
+  assert.equal(response.headers.get('X-Request-Id'), null);
+  corsAssertions(response);
+});
+
 test('upstream timeout returns a generic 504 without leaking request or exception details', async () => {
   const secretBody = 'private-body-value';
   const response = await handleProxyRequest(

@@ -18,7 +18,7 @@ import { createJobRunner } from './job-runner.js';
 import { createJobHistoryEntry } from './job-history.js';
 import { createWorkspaceSnapshot, readWorkspace, writeWorkspace, WorkspaceConflict } from './workspace-storage.js';
 import { createEditHistory, commitEdit, undoEdit, redoEdit } from './edit-history.js';
-import { OPENAI_DEFAULTS, requestTranscription, translateSubtitles } from './openai.js';
+import { OPENAI_DEFAULTS, isCompletedTranslation, requestTranscription, translateSubtitles } from './openai.js';
 import { createCredentialController } from './credential-controller.js';
 import { getStartRequirement } from './credential-ui-state.js';
 import {
@@ -76,6 +76,7 @@ const state = {
   subtitleOffsetSeconds: 0,
   ffmpeg: null,
   results: [],
+  lastBatch: null,
   activeResultId: null,
   nextResultId: 1,
   editHistory: createEditHistory(),
@@ -274,6 +275,8 @@ const jobRunner = createJobRunner({
     showError(`${file.name}: ${formatRunError(error)}`);
     markActiveStepFailed();
   },
+  hasPartialResult: (file) => state.results.some((entry) =>
+    entry.id === state.pipelineResultId && entry.sourceFile === file && entry.translationPending),
   onBusy: setBusy,
 });
 
@@ -749,13 +752,15 @@ function updateStartButtonState() {
     ? { state: 'running', text: '자막 생성 진행 중 · 오른쪽 진행 상태에서 처리 과정을 확인하세요.' }
     : refs.statusBadge.dataset.state === 'failed'
       ? { state: 'error', text: '생성 또는 번역 오류 · 상단 오류와 저장된 원문을 확인한 뒤 다시 시도하세요.' }
-      : !hasFile
-        ? { state: 'empty', text: '다음 단계 · 영상 또는 오디오 파일을 선택하세요.' }
-        : !hasDuration
-          ? { state: 'blocked', text: '파일 길이 확인 필요 · 지원되는 파일인지 확인한 뒤 다시 선택하세요.' }
-          : refs.startButton.disabled
-            ? { state: 'blocked', text: '연결 정보 확인 필요 · 생성 전 확인에서 API 연결 및 언어 설정을 점검하세요.' }
-            : { state: 'ready', text: '생성 준비 완료 · 자막 생성 시작을 누르면 진행 상태를 확인할 수 있습니다.' };
+      : refs.statusBadge.dataset.state === 'partial'
+        ? { state: 'partial', text: '작업 결과에서 번역 미완료 파일을 선택한 뒤 번역만 다시 시도하세요.' }
+        : !hasFile
+          ? { state: 'empty', text: '다음 단계 · 영상 또는 오디오 파일을 선택하세요.' }
+          : !hasDuration
+            ? { state: 'blocked', text: '파일 길이 확인 필요 · 지원되는 파일인지 확인한 뒤 다시 선택하세요.' }
+            : refs.startButton.disabled
+              ? { state: 'blocked', text: '연결 정보 확인 필요 · 생성 전 확인에서 API 연결 및 언어 설정을 점검하세요.' }
+              : { state: 'ready', text: '생성 준비 완료 · 자막 생성 시작을 누르면 진행 상태를 확인할 수 있습니다.' };
   refs.generateWorkflowStatus.dataset.state = next.state;
   if (refs.generateWorkflowStatus.textContent !== next.text) refs.generateWorkflowStatus.textContent = next.text;
 }
@@ -867,12 +872,34 @@ async function runPipeline() {
   const validationError = validateRun(settings);
   if (validationError) { showError(validationError); return; }
   clearError();
+  const firstResultIndex = state.results.length;
   refs.batchSummary.textContent = `${files.length}개 파일 처리 중`;
   const summary = await jobRunner.run(files, settings);
-  refs.batchSummary.textContent = `${summary.cancelled ? '중단 · ' : ''}완료 ${summary.completed}개 · 실패 ${summary.failed}개 · 미처리 ${summary.pending}개`;
-  setRunState(summary.cancelled ? 'cancelled' : summary.failed ? 'failed' : 'done');
-  if (summary.cancelled) refs.progressText.textContent = '중단됨 · 완료된 결과는 작업 결과에서 확인하세요.';
-  else if (summary.failed) refs.progressText.textContent = '작업 실패 · 오류를 확인한 뒤 다시 실행하세요.';
+  state.lastBatch = {
+    ...summary,
+    partialResults: state.results.slice(firstResultIndex).filter((result) => result.translationPending),
+  };
+  renderBatchSummary();
+  const percent = Number(refs.overallProgress.getAttribute('aria-valuenow'));
+  const recovery = '작업 결과에서 번역 미완료 파일을 선택해 번역만 다시 시도하세요.';
+  if (summary.cancelled) {
+    setProgress(percent, summary.partial ? `중단됨 · ${recovery}` : '중단됨 · 완료된 결과는 작업 결과에서 확인하세요.', 'cancelled');
+  } else if (summary.failed) {
+    setProgress(percent, summary.partial ? `작업 실패 · 오류를 확인하세요. ${recovery}` : '작업 실패 · 오류를 확인한 뒤 다시 실행하세요.', 'failed');
+  } else if (summary.partial) {
+    setStep('done', 'idle');
+    setProgress(summary.pending ? percent : 100, `번역 미완료 · ${recovery}`, 'partial');
+  }
+  updateStartButtonState();
+}
+
+function renderBatchSummary() {
+  const batch = state.lastBatch;
+  if (!batch) return;
+  const recovered = batch.partialResults.filter((result) => !result.translationPending).length;
+  const partial = batch.partial - recovered;
+  const interrupted = batch.cancelled && (partial > 0 || batch.pending > 0);
+  refs.batchSummary.textContent = `${interrupted ? '중단 · ' : ''}완료 ${batch.completed + recovered}개 · 번역 미완료 ${partial}개 · 실패 ${batch.failed}개 · 미처리 ${batch.pending}개`;
 }
 
 async function runPipelineForCurrentFile(batchInfo, settings, signal) {
@@ -1031,6 +1058,7 @@ async function runPipelineForCurrentFile(batchInfo, settings, signal) {
   signal.throwIfAborted();
 
   let finalSubtitles = mergeSubtitles(chunkSubtitleGroups, { maxTextLength: Number.MAX_SAFE_INTEGER });
+  let remaining = 0;
 
   if (settings.translationEnabled) {
     const checkpoint = saveNewResult(finalSubtitles, state.file.name, {
@@ -1050,7 +1078,13 @@ async function runPipelineForCurrentFile(batchInfo, settings, signal) {
         setProgress(80 + (batchIndex / Math.max(batchCount, 1)) * 14, `번역 중 ${batchIndex}/${batchCount}`);
       },
     });
-    completeStep('translate');
+    remaining = remainingTranslationCount(finalSubtitles);
+    if (remaining) {
+      setStepProgress('translate', 100 * (finalSubtitles.length - remaining) / finalSubtitles.length);
+      setStep('translate', 'failed');
+    } else {
+      completeStep('translate');
+    }
   } else {
     finalSubtitles = finalSubtitles.map((subtitle) => ({
       ...subtitle,
@@ -1060,7 +1094,7 @@ async function runPipelineForCurrentFile(batchInfo, settings, signal) {
     setStep('translate', 'done');
   }
 
-  if (!settings.translationEnabled || !getTranslationFailures(finalSubtitles).length) {
+  if (!remaining) {
     finalSubtitles = splitLongSubtitles(finalSubtitles, settings.maxSubtitleChars);
   }
 
@@ -1068,8 +1102,12 @@ async function runPipelineForCurrentFile(batchInfo, settings, signal) {
   setStepProgress('output', 50);
   setProgress(96, '자막 파일 정리 중');
   completeStep('output');
-  completeStep('done');
-  setProgress(100, batchInfo ? `배치 ${batchInfo.batchIndex}/${batchInfo.batchCount} 완료` : '완료', 'done');
+  if (remaining) {
+    setProgress(100, `번역 미완료 · 남은 자막 ${remaining}개`, 'partial');
+  } else {
+    completeStep('done');
+    setProgress(100, batchInfo ? `배치 ${batchInfo.batchIndex}/${batchInfo.batchCount} 완료` : '완료', 'done');
+  }
   return sortSubtitles(finalSubtitles);
 }
 
@@ -1137,8 +1175,9 @@ async function translateWithCheckpoint(entry, options, preserveHistory = false) 
         entry.subtitles = snapshot.map(subtitle => ({ ...subtitle }));
         entry.subtitleCount = snapshot.length;
         state.subtitles = entry.subtitles;
-        entry.translationPending = true;
-        if (snapshot.some(cue => cue.status === 'translated' || cue.status === 'edited')) {
+        const remaining = remainingTranslationCount(snapshot);
+        entry.translationPending = remaining > 0;
+        if (remaining < snapshot.length) {
           entry.outputLanguage = entry.translationSettings?.targetLanguage || 'original';
         }
         await queueWorkspaceSave();
@@ -1146,14 +1185,19 @@ async function translateWithCheckpoint(entry, options, preserveHistory = false) 
     });
   } catch (error) {
     // The active result cannot be switched while busy. Keep every received cue even on cancellation.
-    finishTranslation(entry, snapshot, preserveHistory, true);
+    finishTranslation(entry, snapshot, preserveHistory);
     throw error;
   }
 }
 
-function finishTranslation(entry, subtitles, preserveHistory = true, interrupted = false) {
-  entry.translationPending = interrupted || getTranslationFailures(subtitles).length > 0;
-  if (!interrupted || subtitles.some((cue) => cue.status === 'translated' || cue.status === 'edited')) {
+function remainingTranslationCount(subtitles) {
+  return subtitles.reduce((count, cue) => count + Number(!isCompletedTranslation(cue)), 0);
+}
+
+function finishTranslation(entry, subtitles, preserveHistory = true) {
+  const remaining = remainingTranslationCount(subtitles);
+  entry.translationPending = remaining > 0;
+  if (remaining < subtitles.length) {
     entry.outputLanguage = entry.translationSettings?.targetLanguage || 'original';
   }
   state.editHistory = preserveHistory
@@ -1167,7 +1211,9 @@ function renderTranslationRecovery() {
   const entry = state.results.find((result) => result.id === state.activeResultId);
   refs.translationRecovery.hidden = !entry?.translationPending;
   if (!entry?.translationPending) return;
-  refs.translationRecoveryText.textContent = `원문과 완료된 번역을 보존했습니다. 다운로드하거나 ${entry.translationSettings.targetLanguage}의 남은 번역만 다시 시도할 수 있습니다. 응답을 받지 못한 요청의 재시도에는 추가 비용이 발생할 수 있습니다. 자동 저장 상태를 확인하고 필요한 결과를 별도 파일로 내려받으세요.`;
+  const remaining = remainingTranslationCount(entry.subtitles);
+  const completed = entry.subtitles.length - remaining;
+  refs.translationRecoveryText.textContent = `번역 완료 ${completed}개 · 남은 자막 ${remaining}개. ${completed ? '원문과 완료한 번역을' : '원문을'} 내려받거나 남은 자막만 다시 번역할 수 있습니다. 응답을 받지 못한 요청을 다시 시도하면 추가 비용이 발생할 수 있습니다.`;
   refs.retryTranslationButton.disabled = !canStartSubtitleJob({
     hasFile: true, isBusy: state.isBusy, connectionMode: getConnectionMode(),
     apiKey: getActiveApiKey(), proxyUrl: refs.proxyUrl.value,
@@ -1188,14 +1234,22 @@ async function retryTranslation() {
       subtitles: state.subtitles, settings, signal: controller.signal, resume: true,
       onProgress: ({ batchIndex, batchCount }) => setProgress(100 * batchIndex / Math.max(1, batchCount), `번역 중 ${batchIndex}/${batchCount}`),
     }, true);
-    finishTranslation(entry, getTranslationFailures(translated).length ? translated : splitLongSubtitles(translated, settings.maxSubtitleChars));
-    setProgress(100, entry.translationPending ? '일부 번역 실패 · 원문 보존' : '번역 완료', entry.translationPending ? 'failed' : 'done');
+    const remaining = remainingTranslationCount(translated);
+    finishTranslation(entry, remaining ? translated : splitLongSubtitles(translated, settings.maxSubtitleChars));
+    if (remaining) {
+      setProgress(100, `번역 미완료 · 남은 자막 ${remaining}개를 다시 시도할 수 있습니다.`, 'partial');
+    } else {
+      completeStep('translate');
+      completeStep('done');
+      setProgress(100, '번역 완료', 'done');
+    }
   } catch (error) {
     const cancelled = controller.signal.aborted;
     setProgress(0, cancelled ? '번역 중단 · 원문 보존' : '번역 실패 · 원문 보존', cancelled ? 'cancelled' : 'failed');
     if (!cancelled) showError(formatRunError(error));
   } finally {
     state.retryController = null;
+    renderBatchSummary();
     setBusy(false);
   }
 }
@@ -1218,7 +1272,7 @@ function renderResultSelector() {
   const options = state.results.map((entry, index) => {
     const option = document.createElement('option');
     option.value = entry.id;
-    option.textContent = `${index + 1}. ${entry.fileName} · 자막 ${entry.subtitleCount}개${entry.translationPending ? ' · 번역 대기' : ''}`;
+    option.textContent = `${index + 1}. ${entry.fileName} · 자막 ${entry.subtitleCount}개${entry.translationPending ? ' · 번역 미완료' : ''}`;
     return option;
   });
   refs.jobResultSelect.replaceChildren(placeholder, ...options);
@@ -1240,6 +1294,7 @@ async function restoreResult(id) {
   try {
     clearError();
     clearOutputs();
+    resetStepStatuses();
     state.file = entry.sourceFile;
     state.selectedFiles = entry.sourceFile ? [entry.sourceFile] : [];
     state.duration = entry.duration;
@@ -1256,11 +1311,18 @@ async function restoreResult(id) {
     state.outputFileName = entry.fileName;
     state.editHistory = entry.editHistory;
     state.subtitles = state.editHistory.present;
+    if (entry.translationPending) entry.translationPending = remainingTranslationCount(state.subtitles) > 0;
     state.editorSelectedCueIndex = -1;
     state.subtitleOffsetSeconds = entry.offsetSeconds;
     setPlayerSubtitles(state.subtitles, `${entry.fileName} · ${entry.subtitleCount}개`);
     syncSubtitleOutputs();
-    setProgress(100, '저장된 작업 결과', 'done');
+    if (entry.translationPending) {
+      setStep('translate', 'failed');
+      setStep('done', 'idle');
+      setProgress(100, '번역 미완료 · 남은 자막만 다시 시도할 수 있습니다.', 'partial');
+    } else {
+      setProgress(100, '저장된 작업 결과', 'done');
+    }
   } finally {
     setBusy(false);
   }
@@ -2089,6 +2151,7 @@ function setRunState(runState) {
     idle: '대기',
     running: '진행 중',
     done: '완료',
+    partial: '번역 미완료',
     failed: '실패',
     cancelled: '중단',
   };

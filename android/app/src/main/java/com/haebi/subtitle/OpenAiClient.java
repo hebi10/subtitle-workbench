@@ -188,6 +188,7 @@ final class OpenAiClient {
 
     private JSONObject request(String path, String contentType, long length, Upload upload) throws IOException, JSONException {
         boolean readOnly = upload == null;
+        boolean translation = "/responses".equals(path);
         int maxAttempts = readOnly ? 1 : 3;
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             cancellation.check();
@@ -224,7 +225,10 @@ final class OpenAiClient {
                         catch (JSONException invalid) { throw new ApiFailure("unknown", 0); }
                     }
                 }
-                if (!readOnly && status == 408) throw new ApiFailure("request_uncertain", status);
+                // Preserve explicit overload retries. Other translation 5xx may follow a processed request,
+                // including the review relay's 502 for an invalid model response.
+                boolean uncertainTranslation = translation && status >= 500 && status <= 599 && status != 503;
+                if ((!readOnly && status == 408) || uncertainTranslation) throw new ApiFailure("request_uncertain", status);
                 ApiFailure failure = new ApiFailure(httpFailureCode(status, readErrorCode(connection)), status);
                 if (!isRetryable(failure) || attempt + 1 == maxAttempts) throw failure;
                 long requestedWait = retryAfter(connection.getHeaderField("Retry-After"));
