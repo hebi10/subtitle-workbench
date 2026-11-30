@@ -40,6 +40,7 @@ public final class OnDeviceRecognitionActivity extends Activity {
 
     private final ExecutorService storage = Executors.newSingleThreadExecutor();
     private final OnDeviceCueDraft draft = new OnDeviceCueDraft();
+    private SpeechRecognizer modelRecognizer;
     private SpeechRecognizer recognizer;
     private Spinner language;
     private LinearLayout workflow;
@@ -67,7 +68,7 @@ public final class OnDeviceRecognitionActivity extends Activity {
             return;
         }
         try {
-            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+            modelRecognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
             showStatus("기기 온디바이스 인식 서비스가 있습니다. 선택한 언어 모델은 아직 확인되지 않았으니 '언어 지원 확인'을 먼저 선택하세요.");
         } catch (RuntimeException error) {
             showStatus("온디바이스 음성 인식 서비스를 시작할 수 없습니다.");
@@ -160,7 +161,7 @@ public final class OnDeviceRecognitionActivity extends Activity {
     }
 
     private int dp(int value) { return Math.round(getResources().getDisplayMetrics().density * value); }
-    private void showStatus(String value) { if (status != null) status.setText(value); }
+    private void showStatus(String value) { if (!destroyed && status != null) status.setText(value); }
     private String chosenLanguage() { return LANGUAGES[language.getSelectedItemPosition()]; }
 
     private Intent recognitionIntent() {
@@ -172,14 +173,14 @@ public final class OnDeviceRecognitionActivity extends Activity {
     }
 
     private void checkSupport() {
-        if (recognizer == null || recognizing || saving) return;
+        if (modelRecognizer == null || recognizing || saving) return;
         if (Build.VERSION.SDK_INT < 33) {
             showStatus("이 Android 버전에서는 모델 지원 조회가 제공되지 않습니다. 인식 버튼으로 확인하세요.");
             return;
         }
         showStatus("인식 언어 지원 상태 확인 중…");
         try {
-            recognizer.checkRecognitionSupport(recognitionIntent(), getMainExecutor(), new RecognitionSupportCallback() {
+            modelRecognizer.checkRecognitionSupport(recognitionIntent(), getMainExecutor(), new RecognitionSupportCallback() {
                 @Override public void onSupportResult(RecognitionSupport supported) {
                     String desired = chosenLanguage();
                     boolean installed = containsLocale(supported.getInstalledOnDeviceLanguages(), desired);
@@ -204,25 +205,25 @@ public final class OnDeviceRecognitionActivity extends Activity {
     }
 
     private void downloadModel() {
-        if (recognizer == null || recognizing || saving) return;
+        if (modelRecognizer == null || recognizing || saving) return;
         if (Build.VERSION.SDK_INT < 33) { showStatus("모델 다운로드 요청은 Android 13 이상에서 제공됩니다."); return; }
         try {
             if (Build.VERSION.SDK_INT >= 34) {
-                recognizer.triggerModelDownload(recognitionIntent(), getMainExecutor(), new ModelDownloadListener() {
+                modelRecognizer.triggerModelDownload(recognitionIntent(), getMainExecutor(), new ModelDownloadListener() {
                     @Override public void onSuccess() { showStatus("모델 다운로드 완료. 인식을 시작할 수 있습니다."); }
                     @Override public void onScheduled() { showStatus("다운로드가 예약되었습니다. 기기의 알림과 설정을 확인하세요."); }
                     @Override public void onProgress(int percent) { showStatus("모델 다운로드 " + percent + "%"); }
                     @Override public void onError(int error) { showStatus("모델 다운로드 실패 (" + error + ")."); }
                 });
             } else {
-                recognizer.triggerModelDownload(recognitionIntent());
+                modelRecognizer.triggerModelDownload(recognitionIntent());
                 showStatus("기기 인식 서비스에 모델 다운로드를 요청했습니다. 언어 지원 확인으로 상태를 확인하세요.");
             }
         } catch (RuntimeException error) { showStatus("기기의 음성 인식 서비스가 다운로드를 지원하지 않습니다."); }
     }
 
     private void requestStart() {
-        if (recognizer == null || recognizing || saving) return;
+        if (modelRecognizer == null || recognizing || saving) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO_PERMISSION);
         } else startListening();
@@ -237,7 +238,7 @@ public final class OnDeviceRecognitionActivity extends Activity {
     }
 
     private void startListening() {
-        if (recognizer == null || recognizing || saving) return;
+        if (Build.VERSION.SDK_INT < 31 || modelRecognizer == null || recognizing || saving || destroyed) return;
         recognizing = true;
         finalizing = false;
         heardSpeech = false;
@@ -254,10 +255,12 @@ public final class OnDeviceRecognitionActivity extends Activity {
         partial.setText("마이크 입력 대기");
         captureStatus.show("마이크 준비 중…", true);
         try {
+            // Each attempt gets its own platform listener and Binder callback.
+            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
             recognizer.setRecognitionListener(recognitionListener(attempt));
             recognizer.startListening(recognitionIntent());
         } catch (RuntimeException error) {
-            endListening();
+            endListening(true);
             captureStatus.show("인식을 시작하지 못했습니다.", false);
         }
     }
@@ -279,22 +282,35 @@ public final class OnDeviceRecognitionActivity extends Activity {
         mainHandler.postDelayed(finalResultTimeout, FINAL_RESULT_TIMEOUT_MS);
     }
 
-    private void endListening() {
+    private void endListening(boolean cancelCapture) {
         mainHandler.removeCallbacks(finalResultTimeout);
         recognizing = false;
+        releaseRecognizer(cancelCapture);
         captureStatus.hideProgress();
         NativeDesignSystem.setWorkflowStep(workflow, draft.size() > 0 ? 2 : 0,
                 getResources().getDisplayMetrics().density);
-        startButton.setEnabled(recognizer != null && !saving);
+        startButton.setEnabled(modelRecognizer != null && !saving);
         stopButton.setEnabled(false);
         saveButton.setEnabled(draft.size() > 0 && !saving);
-        checkButton.setEnabled(recognizer != null && !saving);
-        downloadButton.setEnabled(recognizer != null && !saving);
+        checkButton.setEnabled(modelRecognizer != null && !saving);
+        downloadButton.setEnabled(modelRecognizer != null && !saving);
+    }
+
+    private void releaseRecognizer(boolean cancelCapture) {
+        SpeechRecognizer finished = recognizer;
+        recognizer = null;
+        if (finished == null) return;
+        if (cancelCapture) {
+            try { finished.cancel(); } catch (RuntimeException ignored) {}
+        }
+        try { finished.destroy(); } catch (RuntimeException ignored) {}
     }
 
     private RecognitionListener recognitionListener(int attempt) {
         return new RecognitionListener() {
-            private boolean current() { return !destroyed && recognizing && attempt == recognitionAttempt; }
+            private boolean current() {
+                return !destroyed && recognizing && recognizer != null && attempt == recognitionAttempt;
+            }
 
             @Override public void onReadyForSpeech(Bundle bundle) {
                 if (current() && !finalizing && !heardSpeech) captureStatus.show("음성 입력 대기 중…", true);
@@ -333,11 +349,11 @@ public final class OnDeviceRecognitionActivity extends Activity {
                 } else {
                     captureStatus.show("인식된 문장이 없습니다. 다시 시도하세요.", false);
                 }
-                endListening();
+                endListening(false);
             }
             @Override public void onError(int error) {
                 if (!current()) return;
-                endListening();
+                endListening(false);
                 if (error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED) {
                     captureStatus.show("언어 모델이 없습니다. 다운로드를 요청하거나 다른 언어를 선택하세요. (" + error + ")", false);
                 } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
@@ -364,7 +380,7 @@ public final class OnDeviceRecognitionActivity extends Activity {
         captureStatus.show("자막을 저장하는 중…", true);
         final JSONArray cues;
         try { cues = draft.snapshot(); }
-        catch (Exception error) { saving = false; endListening(); captureStatus.show("자막 확인에 실패했습니다.", false); return; }
+        catch (Exception error) { saving = false; endListening(false); captureStatus.show("자막 확인에 실패했습니다.", false); return; }
         String title = "온디바이스 마이크 " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA).format(new Date());
         storage.execute(() -> {
             try (JobStore store = new JobStore(getApplicationContext())) {
@@ -379,7 +395,7 @@ public final class OnDeviceRecognitionActivity extends Activity {
                 runOnUiThread(() -> {
                     if (destroyed) return;
                     saving = false;
-                    endListening();
+                    endListening(false);
                     captureStatus.show("저장에 실패했습니다. 저장 공간을 확인하고 다시 시도하세요.", false);
                 });
             }
@@ -399,9 +415,8 @@ public final class OnDeviceRecognitionActivity extends Activity {
     @Override public void onBackPressed() { closeRequested(); }
 
     private void cancelListening(String message) {
-        if (!recognizing || recognizer == null) return;
-        endListening();
-        try { recognizer.cancel(); } catch (RuntimeException ignored) {}
+        if (!recognizing) return;
+        endListening(true);
         captureStatus.show(message, false);
     }
 
@@ -414,7 +429,12 @@ public final class OnDeviceRecognitionActivity extends Activity {
     @Override protected void onDestroy() {
         destroyed = true;
         mainHandler.removeCallbacks(finalResultTimeout);
-        if (recognizer != null) { recognizer.cancel(); recognizer.destroy(); recognizer = null; }
+        releaseRecognizer(true);
+        SpeechRecognizer models = modelRecognizer;
+        modelRecognizer = null;
+        if (models != null) {
+            try { models.destroy(); } catch (RuntimeException ignored) {}
+        }
         storage.shutdown();
         super.onDestroy();
     }
