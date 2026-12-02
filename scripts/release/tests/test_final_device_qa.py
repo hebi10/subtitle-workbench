@@ -47,7 +47,7 @@ class FinalDeviceQATests(unittest.TestCase):
     def test_device_qa_declared_counts_match_fixture_classes(self):
         base = ROOT / "android/app/src/androidTest/java/com/haebi/subtitle"
         import re
-        for filename, count in [("JobStoreTest.java", 12), ("MediaChunksDeviceTest.java", 6),
+        for filename, count in [("JobStoreTest.java", QA.JOB_STORE_TEST_COUNT), ("MediaChunksDeviceTest.java", 6),
                                 ("LongMediaDeviceTest.java", 1), ("ProcessRecoveryDeviceTest.java", 1)]:
             self.assertEqual(len(re.findall(r"@Test\b", (base / filename).read_text(encoding="utf-8"))), count)
         recovery = (base / "ProcessRecoveryDeviceTest.java").read_text(encoding="utf-8")

@@ -16,6 +16,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import static org.junit.Assert.*;
 
 /** No network, API key, or downloaded AI model is required to verify offline screen entry. */
@@ -95,6 +96,14 @@ public class OfflineVoskDeviceTest {
                 View root = activity.findViewById(android.R.id.content);
                 assertTrue(hasText(root, "회전 확인.mp4 · 00:00:12"));
                 assertTrue(hasText(root, "회전 후 보존된 자막"));
+                assertTrue(findButton(root, "자막 저장 및 편집").isEnabled());
+                try {
+                    Method completion = OfflineVoskActivity.class.getDeclaredMethod("transcriptionFailed", String.class);
+                    completion.setAccessible(true);
+                    completion.invoke(activity, "새 인식을 중단했습니다.");
+                } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+                assertTrue(hasText(root, "회전 후 보존된 자막"));
+                assertTrue(hasText(root, "새 인식을 중단했습니다."));
                 assertTrue(findButton(root, "자막 저장 및 편집").isEnabled());
             });
         }

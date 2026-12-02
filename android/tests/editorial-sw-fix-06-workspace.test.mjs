@@ -122,3 +122,61 @@ test('SW-FIX-06 real IndexedDB restores partial paid checkpoints and rejects con
     assert.equal(externalRequests, 0, 'restoring partial translation must stay local');
   } finally { await browser?.close(); await new Promise(done => server.close(done)); }
 });
+
+test('QA 036 invalid subtitle imports preserve the selected result and multiline captions survive browser restore', { skip: !process.env.PLAYWRIGHT_MODULE }, async () => {
+  const server = createServer(serveWorkspaceApp);
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    await page.route('https://**/*', route => route.abort());
+    const url = 'http://127.0.0.1:' + server.address().port;
+    const input = page.locator('#subtitleFile');
+    const editor = page.locator('#editorBody [data-edit-field="original"]').first();
+    const waitState = value => page.waitForFunction(v => document.querySelector('#workspaceStorageStatus').dataset.state === v, value);
+    const db = () => page.evaluate(async () => (await import('/src/workspace-storage.js')).readWorkspace());
+    const upload = (name, content) => input.setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(content) });
+
+    await page.goto(url);
+    await waitState('off');
+    await upload('keep.srt', '1\n00:00:04,000 --> 00:00:05,000\n시간상 둘째\n\n2\n00:00:01,000 --> 00:00:02,000\n첫째 문장\n둘째 문장');
+    await editor.waitFor();
+    await page.locator('#workspaceStorageToggle').click();
+    await waitState('saved');
+    const selected = await page.locator('#jobResultSelect').inputValue();
+    const initial = await db();
+
+    for (const [name, content] of [['broken.srt', 'not a cue'], ['empty.vtt', 'WEBVTT\n\n'], ['broken.json', '[{']]) {
+      await upload(name, content);
+      await page.waitForFunction(() => !document.querySelector('#subtitleFile').disabled);
+      const error = page.locator('#errorBox');
+      assert.equal(await error.isVisible(), true, name);
+      assert.match(await error.textContent(), /자막.*확인|JSON.*확인/, name);
+      assert.equal(await page.locator('#jobResultSelect').inputValue(), selected, name);
+      assert.equal(await page.locator('#jobResultSelect option[value]:not([value=""])').count(), 1, name);
+      assert.deepEqual(await db(), initial, name);
+    }
+
+    assert.equal(await editor.inputValue(), '첫째 문장\n둘째 문장');
+    await editor.fill('수정한 첫째 줄\n수정한 둘째 줄');
+    await editor.press('Tab');
+    await waitState('saved');
+    await page.reload();
+    await waitState('restored');
+    assert.equal(await editor.inputValue(), '수정한 첫째 줄\n수정한 둘째 줄');
+    assert.equal(await page.locator('#jobResultSelect').inputValue(), selected);
+
+    const [srt, vtt, json] = await page.locator('#downloads a[download]').evaluateAll(links =>
+      Promise.all(links.map(async link => (await fetch(link.href)).text())));
+    assert.match(srt, /00:00:01,000 --> 00:00:02,000\n수정한 첫째 줄\n수정한 둘째 줄\n\n2\n/);
+    assert.match(vtt, /00:00:01.000 --> 00:00:02.000\n수정한 첫째 줄\n수정한 둘째 줄\n\n00:00:04.000/);
+    assert.equal(JSON.parse(json)[0].original, '수정한 첫째 줄\n수정한 둘째 줄');
+
+    await page.locator('#tab-generate').click();
+    const preview = page.locator('#previewBody tr').first().locator('td').nth(1);
+    assert.equal(await preview.textContent(), '수정한 첫째 줄\n수정한 둘째 줄');
+    assert.equal(await preview.evaluate(cell => getComputedStyle(cell).whiteSpace), 'pre-line');
+  } finally { await browser?.close(); await new Promise(done => server.close(done)); }
+});

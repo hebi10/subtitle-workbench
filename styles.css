@@ -383,6 +383,12 @@ summary:focus-visible,
   margin-top: 10px;
 }
 
+.subtitle-primary,
+.subtitle-secondary,
+#previewBody td:not(:first-child) {
+  white-space: pre-line;
+}
+
 .subtitle-panel[data-active='false'] {
   background: var(--soft);
   border-color: var(--line);

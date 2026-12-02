@@ -1,4 +1,4 @@
-import { cleanSubtitleText, sortSubtitles } from './core.js';
+import { cleanCueText, sortSubtitles } from './core.js';
 
 const TIME_LINE_SEPARATOR = /\s+-->\s+/;
 const CUE_TIME_TAG_PATTERN = /<\d{1,2}:\d{2}:\d{2}[,.]\d{3}>/g;
@@ -21,19 +21,26 @@ export function parseSubtitleFileText(text, fileName = '') {
   const extension = String(fileName).toLowerCase().split('.').pop();
   const content = String(text ?? '').replace(/^\uFEFF/, '').trimStart();
 
+  let subtitles;
   if (extension === 'srt') {
-    return parseSrt(content);
+    subtitles = parseSrt(content);
+  } else if (extension === 'vtt' || content.startsWith('WEBVTT')) {
+    subtitles = parseVtt(content);
+  } else if (extension === 'json' || content.startsWith('[') || content.startsWith('{')) {
+    try {
+      subtitles = parseJsonSubtitles(content);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      throw new Error('JSON 자막 형식을 확인한 뒤 파일을 다시 선택해 주세요.');
+    }
+  } else {
+    throw new Error('지원하지 않는 자막 파일 형식입니다. SRT, VTT, JSON 파일을 선택해 주세요.');
   }
 
-  if (extension === 'vtt' || content.startsWith('WEBVTT')) {
-    return parseVtt(content);
+  if (subtitles.length === 0) {
+    throw new Error('읽을 수 있는 자막이 없습니다. 자막 내용과 시작·종료 시간을 확인한 뒤 다시 선택해 주세요.');
   }
-
-  if (extension === 'json' || content.startsWith('[') || content.startsWith('{')) {
-    return parseJsonSubtitles(content);
-  }
-
-  throw new Error('지원하지 않는 자막 파일 형식입니다. SRT, VTT, JSON 파일을 선택해 주세요.');
+  return subtitles;
 }
 
 // Build once per edit/import, then find the earliest active cue in O(log n), including overlapping intervals.
@@ -75,8 +82,8 @@ export function formatSubtitleForMode(subtitle, mode = 'translated') {
     return { primary: '', secondary: '' };
   }
 
-  const original = cleanSubtitleText(subtitle.original ?? subtitle.text ?? '');
-  const candidate = cleanSubtitleText(subtitle.translated ?? '');
+  const original = cleanCueText(subtitle.original ?? subtitle.text);
+  const candidate = cleanCueText(subtitle.translated);
   const translated = subtitle.status === 'failed' || ['[번역 실패]', '[번역 불가]'].includes(candidate) ? '' : candidate;
 
   if (mode === 'original') {
@@ -101,7 +108,7 @@ export function formatSubtitleForMode(subtitle, mode = 'translated') {
 function parseCueBlocks(text, options = {}) {
   const blocks = String(text ?? '')
     .replace(/^\uFEFF/, '')
-    .replace(/\r/g, '')
+    .replace(/\r\n?/g, '\n')
     .split(/\n\s*\n/);
   const subtitles = [];
 
@@ -159,36 +166,26 @@ function shouldSkipVttBlock(lines, options) {
 function parseTimingLine(line) {
   const [startText, endTextWithSettings] = String(line).split(TIME_LINE_SEPARATOR);
   const endText = endTextWithSettings?.trim().split(/\s+/)[0];
-  const start = parseTimestampToSeconds(startText);
-  const end = parseTimestampToSeconds(endText);
+  const start = roundSeconds(parseTimestampToSeconds(startText));
+  const end = roundSeconds(parseTimestampToSeconds(endText));
 
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return null;
   }
 
-  return {
-    start: roundSeconds(start),
-    end: roundSeconds(end),
-  };
+  return { start, end };
 }
 
 function parseTimestampToSeconds(value) {
-  const parts = String(value ?? '')
-    .trim()
-    .replace(',', '.')
-    .split(':');
+  const timestamp = String(value ?? '').trim().replace(',', '.');
+  if (!/^\d+:\d+(?::\d+)?(?:\.\d+)?$/.test(timestamp)) return NaN;
 
-  if (parts.length < 2 || parts.length > 3) {
-    return NaN;
-  }
-
+  const parts = timestamp.split(':');
   const seconds = Number(parts.pop());
   const minutes = Number(parts.pop());
-  const hours = parts.length === 1 ? Number(parts.pop()) : 0;
-
-  if (![hours, minutes, seconds].every(Number.isFinite)) {
-    return NaN;
-  }
+  const hasHours = parts.length === 1;
+  const hours = hasHours ? Number(parts[0]) : 0;
+  if (seconds >= 60 || (hasHours && minutes >= 60)) return NaN;
 
   return hours * 3600 + minutes * 60 + seconds;
 }
@@ -231,14 +228,14 @@ function normalizeJsonSubtitle(subtitle, offsetSeconds) {
   const localStart = toNumber(subtitle.start ?? subtitle.from ?? subtitle.begin, NaN);
   const localEnd = toNumber(subtitle.end ?? subtitle.to ?? subtitle.finish, NaN);
 
-  if (!Number.isFinite(localStart)) {
-    return null;
-  }
-
   const start = roundSeconds(offsetSeconds + localStart);
-  const end = roundSeconds(Math.max(offsetSeconds + (Number.isFinite(localEnd) ? localEnd : localStart), start + 0.001));
-  const original = cleanSubtitleText(subtitle.original ?? subtitle.text ?? subtitle.content ?? '');
-  const translated = cleanSubtitleText(subtitle.translated ?? subtitle.translation ?? '');
+  const end = roundSeconds(offsetSeconds + localEnd);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return null;
+
+  const originalText = subtitle.original ?? subtitle.text ?? subtitle.content;
+  const translatedText = subtitle.translated ?? subtitle.translation;
+  const original = typeof originalText === 'string' ? cleanCueText(originalText) : '';
+  const translated = typeof translatedText === 'string' ? cleanCueText(translatedText) : '';
 
   if (!original && !translated) {
     return null;
@@ -256,7 +253,7 @@ function normalizeJsonSubtitle(subtitle, offsetSeconds) {
 }
 
 function normalizeCueText(text) {
-  return cleanSubtitleText(
+  return cleanCueText(
     String(text ?? '')
       .replace(CUE_TIME_TAG_PATTERN, '')
       .replace(HTML_TAG_PATTERN, '')
@@ -268,6 +265,7 @@ function normalizeCueText(text) {
 }
 
 function toNumber(value, fallback) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return fallback;
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
 }

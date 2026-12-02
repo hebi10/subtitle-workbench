@@ -2317,6 +2317,7 @@ main > section > .page-description { margin: 0 0 12px; font-size: 13px; line-hei
 #videoView .microphone-source .local-caption-entry button {
   display: flex; align-items: center; justify-content: flex-start;
   gap: 10px; text-align: start; font-size: 14px; padding: 8px;
+  word-break: keep-all;
 }
 #videoView .source-help > summary { min-height: 48px; }
 #videoView .es2-input-options { gap: 12px; margin-top: 12px; }

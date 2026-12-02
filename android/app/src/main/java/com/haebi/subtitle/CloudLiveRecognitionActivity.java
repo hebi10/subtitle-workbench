@@ -3,11 +3,11 @@ package com.haebi.subtitle;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.view.WindowInsets;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -16,10 +16,10 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
-import org.json.JSONArray;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -28,7 +28,7 @@ public final class CloudLiveRecognitionActivity extends Activity {
     private static final int MICROPHONE_PERMISSION = 509;
     private static final String[] LANGUAGES = {"auto", "ko", "en", "ja", "zh"};
     private final ExecutorService storage = Executors.newSingleThreadExecutor();
-    private final OnDeviceCueDraft draft = new OnDeviceCueDraft();
+    private MicrophoneDraftState draftState = new MicrophoneDraftState();
     private LiveTranscriptionClient client;
     private Spinner language;
     private LinearLayout workflow;
@@ -36,21 +36,31 @@ public final class CloudLiveRecognitionActivity extends Activity {
     private TextView partial, completed, disclosure;
     private NativeDesignSystem.RecognitionStatus status;
     private final StringBuilder liveText = new StringBuilder();
-    private long recordingOrigin = -1, turnStartMs, turnStopMs;
-    private boolean saving, destroyed, finishing, finalizing, receivedText;
+    private boolean saving, destroyed, finishing, finalizing, receivedText, awaitingMicrophonePermission, connectionReady;
     private int recognitionAttempt;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         setTitle("자막라인 · GPT 실시간 인식");
+        if (getLastNonConfigurationInstance() instanceof MicrophoneDraftState) {
+            draftState = (MicrophoneDraftState) getLastNonConfigurationInstance();
+        }
         buildView();
         try {
             updateDisclosure(new CloudAccessStore(this).current());
+            connectionReady = true;
         } catch (RuntimeException error) {
             disclosure.setText("연결 필요 · 개인 API 또는 테스트 서버를 설정에 저장해 주세요. 개인 API 이용 요금은 별도입니다.");
             status.show("연결을 저장한 후 인식을 시작할 수 있습니다.", false);
-            start.setEnabled(false);
         }
+        renderDraft();
+        resetActions();
+        if (draftState.pendingSave() != null) observeSave(draftState.pendingSave());
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        draftState.languageIndex = language.getSelectedItemPosition();
+        return draftState;
     }
 
     private int dp(int amount) { return Math.round(getResources().getDisplayMetrics().density * amount); }
@@ -110,6 +120,7 @@ public final class CloudLiveRecognitionActivity extends Activity {
         language = new Spinner(this);
         language.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
                 new String[]{"자동 감지", "한국어", "English", "日本語", "中文"}));
+        language.setSelection(draftState.languageIndex);
         language.setContentDescription("인식 언어");
         NativeDesignSystem.language(language, density);
         connection.addView(language, new LinearLayout.LayoutParams(-1, -2));
@@ -133,7 +144,7 @@ public final class CloudLiveRecognitionActivity extends Activity {
         save.setEnabled(false);
         label(result, "최대 5분 인식할 수 있으며 자막 구간 시간은 추정값입니다.", 13, false);
         NativeDesignSystem.helpDisclosure(result, "시간·전송 안내",
-                "한 번에 최대 5분 동안 인식할 수 있습니다. 말하는 도중 텍스트가 표시되고 종료 후 최종 문장이 저장됩니다. 정확한 단어별 시간은 제공하지 않아 구간 시간은 추정값입니다. 화면을 벗어나면 마이크 전송을 중지합니다.", density);
+                "한 번에 최대 5분 동안 인식할 수 있습니다. 말하는 도중 텍스트가 표시되고 종료하면 확정된 텍스트를 여러 자막으로 나눕니다. 구간 시간은 녹음 길이와 문장 길이로 추정하므로 필요하면 편집에서 맞춰 주세요. 화면을 벗어나면 마이크 전송을 중지합니다.", density);
         button(root, "닫기", false, this::closeRequested);
     }
 
@@ -147,8 +158,9 @@ public final class CloudLiveRecognitionActivity extends Activity {
     }
 
     private void requestStart() {
-        if (saving || client != null) return;
+        if (saving || client != null || awaitingMicrophonePermission) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            awaitingMicrophonePermission = true;
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE_PERMISSION);
             return;
         }
@@ -157,21 +169,20 @@ public final class CloudLiveRecognitionActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(requestCode, permissions, grants);
-        if (requestCode == MICROPHONE_PERMISSION) {
+        if (requestCode == MICROPHONE_PERMISSION && awaitingMicrophonePermission) {
+            awaitingMicrophonePermission = false;
             if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) startRecognition();
             else status.show("마이크 권한이 없어 실시간 인식을 시작할 수 없습니다.", false);
         }
     }
 
     private void startRecognition() {
-        if (client != null || saving) return;
+        if (client != null || saving || destroyed) return;
         final CloudAccess access;
         try { access = new CloudAccessStore(this).current(); updateDisclosure(access); }
         catch (RuntimeException error) { status.show("클라우드 연결을 읽을 수 없습니다. 설정에서 개인 API 또는 테스트 연결을 확인해 주세요.", false); return; }
-        long now = SystemClock.elapsedRealtime();
-        if (recordingOrigin < 0) recordingOrigin = now;
-        turnStartMs = now - recordingOrigin;
-        turnStopMs = 0;
+        String inputLanguage = chosenLanguage();
+        Locale captionLanguage = "auto".equals(inputLanguage) ? Locale.ROOT : Locale.forLanguageTag(inputLanguage);
         liveText.setLength(0);
         finalizing = false;
         receivedText = false;
@@ -183,7 +194,7 @@ public final class CloudLiveRecognitionActivity extends Activity {
         save.setEnabled(false);
         language.setEnabled(false);
         NativeDesignSystem.setWorkflowStep(workflow, 1, getResources().getDisplayMetrics().density);
-        client = new LiveTranscriptionClient(chosenLanguage(), new LiveTranscriptionClient.Listener() {
+        client = new LiveTranscriptionClient(getApplicationContext(), inputLanguage, new LiveTranscriptionClient.Listener() {
             @Override public void onStatus(LiveTranscriptionClient.Phase phase, String value) {
                 if (!isCurrentRecognition(attempt)) return;
                 if (phase == LiveTranscriptionClient.Phase.FINALIZING) {
@@ -201,21 +212,19 @@ public final class CloudLiveRecognitionActivity extends Activity {
                 if (liveText.length() < 10000) liveText.append(value, 0, Math.min(value.length(), 10000 - liveText.length()));
                 partial.setText(liveText.toString());
             }
-            @Override public void onFinal(String text) {
+            @Override public void onFinal(String text, long captureStartMs, long audioDurationMs) {
                 if (!isCurrentRecognition(attempt)) return;
                 releaseClient();
-                String finalText = String.valueOf(text == null ? "" : text).trim();
-                if (!finalText.isEmpty()) {
-                    try {
-                        long end = turnStopMs > 0 ? turnStopMs :
-                                Math.min(SystemClock.elapsedRealtime() - recordingOrigin, turnStartMs + 5L * 60_000);
-                        draft.add(finalText, turnStartMs, end);
-                        completed.setText("확정 자막 " + draft.size() + "개\n마지막: " + finalText);
-                        partial.setText("최종 자막 수신 완료");
-                        status.show("문장 인식 완료 · 계속 인식하거나 저장할 수 있습니다.", false);
-                    } catch (Exception error) { status.show("인식된 텍스트가 너무 길어 자막에 추가하지 못했습니다.", false); }
-                } else {
-                    status.show("인식 결과가 없습니다. 다시 시작해 주세요.", false);
+                try {
+                    long startMs = draftState.elapsedFromFirstCapture(captureStartMs);
+                    int count = draftState.cues.addCloudTranscript(text, captionLanguage, startMs, startMs + audioDurationMs);
+                    renderDraft();
+                    partial.setText(count > 0 ? "최종 자막 " + count + "개 수신 완료" : "확정 자막 없음");
+                    status.show(count > 0 ? "자막 인식 완료 · 계속 인식하거나 저장할 수 있습니다."
+                            : "인식 결과가 없습니다. 다시 시작해 주세요.", false);
+                } catch (Exception error) {
+                    partial.setText("확정된 자막을 추가하지 못했습니다.");
+                    status.show("인식된 텍스트를 자막 구간으로 나누지 못했습니다. 이전에 확정한 자막은 유지됩니다.", false);
                 }
                 resetActions();
             }
@@ -239,7 +248,6 @@ public final class CloudLiveRecognitionActivity extends Activity {
         if (client == null || finalizing) return;
         finalizing = true;
         stop.setEnabled(false);
-        turnStopMs = Math.max(1, SystemClock.elapsedRealtime() - recordingOrigin);
         status.show("최종 결과를 확인하는 중…", true);
         client.stop();
     }
@@ -257,49 +265,57 @@ public final class CloudLiveRecognitionActivity extends Activity {
     }
 
     private void resetActions() {
-        NativeDesignSystem.setWorkflowStep(workflow, draft.size() > 0 ? 2 : 0,
+        NativeDesignSystem.setWorkflowStep(workflow, draftState.cues.size() > 0 ? 2 : 0,
                 getResources().getDisplayMetrics().density);
-        start.setEnabled(!saving);
+        start.setEnabled(connectionReady && !saving);
         stop.setEnabled(false);
-        save.setEnabled(!saving && draft.size() > 0);
+        save.setEnabled(!saving && draftState.cues.size() > 0);
         language.setEnabled(!saving);
     }
 
+    private void renderDraft() {
+        if (draftState.cues.size() > 0) {
+            completed.setText("확정 자막 " + draftState.cues.size() + "개\n마지막: " + draftState.cues.lastLine());
+        }
+    }
+
     private void saveCues() {
-        if (client != null || saving || draft.size() == 0) return;
-        saving = true;
-        NativeDesignSystem.setWorkflowStep(workflow, 2, getResources().getDisplayMetrics().density);
-        start.setEnabled(false);
-        save.setEnabled(false);
-        status.show("자막 작업 기록을 저장하는 중…", true);
-        final JSONArray snapshot;
-        try { snapshot = draft.snapshot(); }
-        catch (Exception error) { saving = false; resetActions(); status.show("자막 저장 자료에 오류가 있습니다.", false); return; }
+        if (client != null || saving || draftState.cues.size() == 0) return;
         String title = "GPT 실시간 마이크 " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA).format(new Date());
-        storage.execute(() -> {
-            try (JobStore store = new JobStore(getApplicationContext())) {
-                String id = store.importCues(title, snapshot);
-                runOnUiThread(() -> {
-                    if (destroyed) return;
-                    setResult(RESULT_OK, new Intent().putExtra("jobId", id));
-                    finishing = true;
-                    finish();
-                });
-            } catch (Exception error) {
-                runOnUiThread(() -> {
-                    if (destroyed) return;
-                    saving = false;
-                    resetActions();
-                    status.show("자막 저장에 실패했습니다. 저장 공간을 확인하고 다시 시도하세요.", false);
-                });
+        Context context = getApplicationContext();
+        try {
+            observeSave(draftState.save(storage, cues -> {
+                try (JobStore store = new JobStore(context)) { return store.importCues(title, cues); }
+            }));
+        } catch (Exception error) {
+            status.show("자막 저장 자료에 오류가 있습니다. 다시 시도해 주세요.", false);
+        }
+    }
+
+    private void observeSave(CompletableFuture<String> pending) {
+        saving = true;
+        resetActions();
+        status.show("자막 작업 기록을 저장하는 중…", true);
+        pending.whenComplete((jobId, error) -> runOnUiThread(() -> {
+            if (destroyed) return;
+            if (error != null) {
+                draftState.clearFailedSave(pending);
+                saving = false;
+                resetActions();
+                status.show("자막 저장에 실패했습니다. 저장 공간을 확인하고 다시 시도하세요.", false);
+                return;
             }
-        });
+            setResult(RESULT_OK, new Intent().putExtra("jobId", jobId));
+            finishing = true;
+            finish();
+        }));
     }
 
     private void closeRequested() {
+        if (saving) return;
         stopOnLeave();
         resetActions();
-        if (draft.size() > 0 && !finishing) {
+        if (draftState.cues.size() > 0 && !finishing) {
             new AlertDialog.Builder(this).setTitle("저장하지 않은 자막")
                     .setMessage("확정된 자막을 저장하지 않고 닫을까요?")
                     .setNegativeButton("취소", null)
@@ -318,6 +334,7 @@ public final class CloudLiveRecognitionActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        awaitingMicrophonePermission = false;
         stopOnLeave();
         status.hideProgress();
         super.onStop();

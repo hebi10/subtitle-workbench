@@ -791,6 +791,7 @@ async function handleSubtitleFileSelect() {
   } catch (error) {
     refs.subtitleFileInput.value = '';
     showError(error?.message || String(error));
+    refs.errorBox.scrollIntoView({ block: 'nearest' });
   } finally {
     setBusy(false);
   }

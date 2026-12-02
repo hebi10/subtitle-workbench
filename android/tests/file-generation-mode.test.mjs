@@ -110,3 +110,98 @@ test('the main personal action and the explicit test server action keep their de
     assert.equal(await page.evaluate(() => window.mockNative.fileGeneration.mode), 'personal');
   });
 });
+
+test('installing a model from the first-use shortcut offers an explicit local start', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.evaluate(() => {
+      window.mockNative.jobs = [];
+      window.mockNative.hasPersonalKey = false;
+      window.mockNative.fileGeneration = { mode: 'unset', model: { id: 'ko', label: '한국어', installed: false } };
+      window.nativeEvent({ type: 'status' });
+    });
+    await page.locator('#navVideo').click();
+    await page.locator('#guideOffline').click();
+    await page.locator('#openOfflineModel').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openLocalModelManager'));
+    await page.evaluate(() => {
+      window.mockNative.fileGeneration.model.installed = true;
+      window.nativeEvent({ type: 'fileGenerationChanged' });
+    });
+    await page.getByRole('button', { name: '로컬 AI로 시작', exact: true }).waitFor({ timeout: 4000 });
+    assert.match(await page.locator('#localModelReadiness').textContent(), /한국어 모델 설치됨/);
+    assert.equal(await page.locator('#changeFileGeneration').isVisible(), true);
+    assert.equal(await page.evaluate(() => window.mockNative.fileGeneration.mode), 'unset');
+    await page.getByRole('button', { name: '로컬 AI로 시작', exact: true }).click();
+    await page.waitForFunction(() => document.activeElement?.id === 'pickVideo');
+    assert.equal(await page.evaluate(() => window.mockNative.fileGeneration.mode), 'local');
+    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => ['pickVideo', 'pickLocalVideo'].includes(call.method))), false);
+    await page.locator('#pickVideo').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'pickLocalVideo'));
+  });
+});
+
+test('saving the file generation mode keeps the radio reachable with arrow keys', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.locator('#navSettings').click();
+    const local = page.locator('#fileGenerationLocal');
+    await local.focus();
+    await local.press('Space');
+    await page.getByRole('button', { name: '모델 다운로드', exact: true }).waitFor();
+    await page.locator('#fileGenerationChoices:not([disabled])').waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'fileGenerationLocal');
+    await local.press('ArrowRight');
+    await page.waitForFunction(() => window.mockNative.fileGeneration.mode === 'personal' &&
+      !document.getElementById('fileGenerationChoices').disabled);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'fileGenerationPersonal');
+  });
+});
+
+test('the two microphone buttons keep common Korean words on one line at 390px', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.locator('#navVideo').click();
+    for (const selector of ['#openOnDevice', '#openCloudLive']) {
+      const sameLine = await page.locator(selector).evaluate(button => {
+        const iterator = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        let text;
+        while ((text = iterator.nextNode()) && !text.data.includes('자막')) {}
+        if (!text) return false;
+        const start = text.data.indexOf('자막');
+        const range = document.createRange();
+        range.setStart(text, start);
+        range.setEnd(text, start + 2);
+        const rects = [...range.getClientRects()].filter(rect => rect.width > 0);
+        return rects.length > 0 && new Set(rects.map(rect => rect.top)).size === 1;
+      });
+      assert.ok(sameLine, selector + ' splits the Korean word 자막');
+    }
+  });
+});
+
+test('Android imports multiline cues and rejects an invalid file before creating a job', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.evaluate(() => {
+      const postMessage = window.Native.postMessage;
+      let selected = false;
+      window.Native.postMessage = (raw) => {
+        const { id, method } = JSON.parse(raw);
+        if (method !== 'importSubtitles') return postMessage(raw);
+        const text = selected ? '1\n00:00:01,000 --> 00:00:02,000\n첫 문장\n다음 문장\n' : '시간이 없는 자막';
+        selected = true;
+        queueMicrotask(() => window.nativeResult({ id, result: { name: '테스트.srt', text } }));
+      };
+    });
+    const existingCount = await page.evaluate(() => window.mockNative.jobs.length);
+    await page.locator('#navVideo').click();
+    await page.locator('#importSubtitles').click();
+    await page.waitForFunction(() => document.querySelector('#appMessage').textContent.includes('읽을 수 있는 자막이 없습니다'));
+    assert.equal(await page.evaluate(() => window.mockNative.jobs.length), existingCount);
+    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => call.method === 'importCues')), false);
+
+    await page.locator('#importSubtitles').click();
+    await page.locator('#editorView').waitFor();
+    assert.equal(await page.evaluate(() => window.mockNative.calls.find(call => call.method === 'importCues').params.cues[0].original), '첫 문장\n다음 문장');
+    await page.locator('#editorTools > summary').click();
+    await page.locator('#cueSearch').fill('문장 다음');
+    assert.match(await page.locator('#cueList').innerText(), /첫 문장\s+다음 문장/);
+  });
+});

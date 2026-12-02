@@ -28,6 +28,7 @@ public final class JobService extends Service {
     private static final String RECOVER = "com.haebi.subtitle.RECOVER";
     private static final String CHANNEL = "subtitle_processing";
     private static final int NOTIFICATION_ID = 1001;
+    private static final long SOURCE_VERIFICATION_WAKE_LOCK_MS = 330_000L;
     // Shared across service instances: a rapid stop/start cannot overlap an old closing worker.
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static volatile String workingId;
@@ -168,16 +169,25 @@ public final class JobService extends Service {
         });
         MediaChunks media = new MediaChunks(this);
         Uri source = Uri.parse(job.getString("uri"));
-        // Recheck the persisted URI before a paid request, even when the next work is translation.
-        progress(id, "running", -1, null, "원본 파일 접근 권한을 확인하는 중");
-        try {
-            MediaChunks.Info info = media.inspect(source, token::isCancelled);
-            if (!info.hasAudio) throw new MediaChunks.NoAudioException();
-            if (Math.abs(info.durationMs - job.getLong("durationMs")) > 1_000L) {
-                throw new java.io.IOException("원본 영상의 길이가 변경되었습니다. 저장된 작업과 같은 원본 파일을 복원해 주세요.");
+        SourceFingerprint fingerprint = null;
+        if (store.requiresOriginalIdentity(id)) {
+            progress(id, "running", -1, null, "원본 파일을 확인하는 중 · 파일 크기에 따라 시간이 걸릴 수 있습니다.");
+            holdWakeLock(SOURCE_VERIFICATION_WAKE_LOCK_MS);
+            try {
+                fingerprint = SourceFingerprint.read(this, source, token::isCancelled);
+                try {
+                    MediaChunks.Info info = media.inspect(source, token::isCancelled);
+                    if (!info.hasAudio) throw new MediaChunks.NoAudioException();
+                    if (Math.abs(info.durationMs - job.getLong("durationMs")) > 1_000L) throw new java.io.IOException(SourceFingerprint.CHANGED);
+                } catch (java.io.IOException error) {
+                    if (SourceFingerprint.CHANGED.equals(error.getMessage())) throw error;
+                    throw new java.io.IOException("원본 영상을 확인할 수 없습니다. 파일을 원래 위치에 복원하고 접근 권한을 확인한 뒤 이어해 주세요. 저장된 자막은 유지됩니다.", error);
+                }
+                token.check();
+                store.verifyOriginalIdentity(id, fingerprint.sha256);
+            } finally {
+                releaseWakeLock();
             }
-        } catch (java.io.IOException error) {
-            throw new java.io.IOException("원본 영상을 확인할 수 없습니다. 파일을 원래 위치에 복원하고 접근 권한을 확인한 뒤 이어해 주세요. 저장된 자막은 유지됩니다.", error);
         }
         int total = job.getInt("totalChunks");
         String sttModel = AppSettings.transcriptionModel(settings);
@@ -189,6 +199,8 @@ public final class JobService extends Service {
             holdWakeLock(30 * 60 * 1000L);
             try {
                 if (!store.hasTranscription(id, chunk.index)) {
+                    if (fingerprint == null) throw new java.io.IOException("추출하기 전에 원본 파일을 다시 확인해 주세요.");
+                    fingerprint.requireSameDescriptor(this, source, token::isCancelled);
                     progress(id, "extracting", chunk.index, null, "오디오 추출 " + (chunk.index + 1) + "/" + total);
                     File directory = new File(getCacheDir(), "subtitle-engine");
                     File file = new File(directory, "subtitle-audio-" + id + "-" + chunk.index + ".m4a");
@@ -196,6 +208,7 @@ public final class JobService extends Service {
                         media.export(source, file, chunk.extractStartMs, chunk.extractEndMs, token::isCancelled,
                                 percent -> progress(id, "extracting", chunk.index, percent,
                                         "오디오 추출 " + (chunk.index + 1) + "/" + total));
+                        fingerprint.requireSameDescriptor(this, source, token::isCancelled);
                         token.check();
                         holdWakeLock(10 * 60 * 1000L);
                         progress(id, "transcribing", chunk.index, null, "음성 인식 API 응답 대기 · " + (chunk.index + 1) + "/" + total);

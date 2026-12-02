@@ -56,6 +56,11 @@ test('filterSubtitles searches original and translated text case-insensitively',
   assert.deepEqual(filterSubtitles(sampleSubtitles, { query: '내보내기' }), [sampleSubtitles[2]]);
 });
 
+test('search matches a phrase that spans a stored cue line break', () => {
+  const cues = [{ start: 0, end: 2, original: '첫째 문장\n둘째 문장', translated: '' }];
+  assert.deepEqual(filterSubtitles(cues, { query: '문장 둘째' }), cues);
+});
+
 test('filterSubtitles can show only failed subtitles', () => {
   assert.deepEqual(filterSubtitles(sampleSubtitles, { status: 'failed' }), [sampleSubtitles[1]]);
 });
@@ -183,4 +188,14 @@ test('manual translations are marked edited for selective retry, even on a previ
   assert.equal(edited[0].status, 'edited');
   assert.equal(updateSubtitleTextAt(edited, 0, 'translated', '')[0].status, 'transcribed');
   assert.equal(original[0].translated, '');
+});
+
+test('editing, splitting and merging cues retain the line breaks within each cue', () => {
+  const source = [{ start: 0, end: 2, original: '이전 원문', translated: '' }];
+  const edited = updateSubtitleTextAt(source, 0, 'original', '첫째 줄\r\n둘째 줄\r\n셋째 줄\r\n넷째 줄');
+  assert.equal(edited[0].original, '첫째 줄\n둘째 줄\n셋째 줄\n넷째 줄');
+
+  const split = splitSubtitleAt(edited, 0);
+  assert.deepEqual(split.map(cue => cue.original), ['첫째 줄\n둘째 줄', '셋째 줄\n넷째 줄']);
+  assert.equal(mergeSubtitleWithNext(split, 0)[0].original, '첫째 줄\n둘째 줄 셋째 줄\n넷째 줄');
 });

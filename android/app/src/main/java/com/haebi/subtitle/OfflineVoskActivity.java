@@ -18,6 +18,7 @@ import org.json.JSONArray;
 
 import java.io.File;
 import java.util.Locale;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -108,7 +109,7 @@ public final class OfflineVoskActivity extends Activity {
         if (retained instanceof RetainedResult) {
             RetainedResult previous = (RetainedResult) retained;
             result = previous.result;
-            showTranscript(result.cues);
+            showTranscript();
             if (previous.saveJob != null) {
                 observeSave(previous.saveJob);
                 return;
@@ -217,7 +218,7 @@ public final class OfflineVoskActivity extends Activity {
 
         LinearLayout transcription = NativeDesignSystem.section(root, "03 / TRANSCRIPTION", "자막 생성·저장", density);
         if (managerOnly) transcription.setVisibility(View.GONE);
-        run = button(transcription, fileEntry ? "자막 생성 시작" : "오프라인 음성 인식 시작", true, this::runTranscription);
+        run = button(transcription, fileEntry ? "자막 생성 시작" : "오프라인 음성 인식 시작", true, this::confirmNewTranscription);
         cancel = button(transcription, fileEntry ? "인식 중단" : "다운로드·인식 중단", false, () -> cancelWork(modelDownload ? modelOperation : status));
         cancel.setEnabled(false);
         NativeDesignSystem.pairActions(transcription, run, cancel, density);
@@ -268,11 +269,7 @@ public final class OfflineVoskActivity extends Activity {
             catch (IllegalArgumentException error) { showModelMessage(error.getMessage()); return; }
             previousModelId = model.id;
             modelOperation.setVisibility(View.GONE);
-            if (result != null) {
-                result = null;
-                captionPreview.setText("새 언어 모델로 자막을 다시 생성해 주세요.");
-                status.setText("언어 모델을 변경했습니다.");
-            }
+            if (hasUnsavedCaptions()) status.setText("언어 모델을 변경했습니다. 이전에 생성한 자막은 저장할 수 있습니다.");
         }
         render();
     }
@@ -302,7 +299,7 @@ public final class OfflineVoskActivity extends Activity {
         switchMode.setEnabled(!busy);
         run.setEnabled(!busy && installed != null && sourceUri != null);
         cancel.setEnabled(busy && cancellable);
-        save.setEnabled(!busy && result != null && result.cues.length() > 0);
+        save.setEnabled(!busy && hasUnsavedCaptions());
     }
 
     private void setBusy(boolean active) {
@@ -443,11 +440,10 @@ public final class OfflineVoskActivity extends Activity {
                     sourceUri = candidate;
                     sourceName = info.displayName;
                     sourceDurationMs = info.durationMs;
-                    result = null;
                     showSelectedFile();
-                    captionPreview.setText("아직 이 파일의 인식 결과가 없습니다.");
+                    showResultPreview("아직 이 파일의 인식 결과가 없습니다.");
                 });
-            } catch (InterruptedException error) {
+            } catch (InterruptedException | CancellationException error) {
                 reportFileSelectionIssue("파일 확인을 중단했습니다. 다시 선택할 수 있습니다.");
             } catch (Exception error) {
                 reportFileSelectionIssue("파일을 준비하지 못했습니다. " + readable(error));
@@ -471,6 +467,14 @@ public final class OfflineVoskActivity extends Activity {
         return String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
     }
 
+    private void confirmNewTranscription() {
+        if (!hasUnsavedCaptions()) { runTranscription(); return; }
+        new AlertDialog.Builder(this).setTitle("새 자막을 생성할까요?")
+                .setMessage("새 자막이 생성되면 이전에 저장하지 않은 자막을 교체합니다. 이전 자막을 보관하려면 먼저 ‘자막 저장 및 편집’을 눌러 주세요.")
+                .setNegativeButton("이전 자막 유지", null)
+                .setPositiveButton("새 자막 생성", (dialog, which) -> runTranscription()).show();
+    }
+
     private void runTranscription() {
         if (busy || sourceUri == null) return;
         OfflineModelCatalog.Spec spec = selected();
@@ -481,11 +485,11 @@ public final class OfflineVoskActivity extends Activity {
         long durationMs = sourceDurationMs;
         lastProgress = -1;
         cancelled.set(false);
-        result = null;
         cancellable = true;
         switchMode.setVisibility(View.GONE);
         setBusy(true);
-        captionPreview.setText("AI가 음성을 분석하고 있습니다…");
+        status.setText("AI가 음성을 분석하고 있습니다…");
+        showResultPreview("AI가 음성을 분석하고 있습니다…");
         worker.execute(() -> {
             try {
                 JSONArray transcript = new OfflineVoskTranscriber(getApplicationContext())
@@ -499,12 +503,15 @@ public final class OfflineVoskActivity extends Activity {
                 runOnUiThread(() -> {
                     if (destroyed) return;
                     if (cancelled.get()) {
-                        captionPreview.setText("인식을 중단했습니다. 처음부터 다시 시작할 수 있습니다.");
-                        status.setText("로컬 음성 인식을 중단했습니다.");
+                        transcriptionFailed("로컬 음성 인식을 중단했습니다. 처음부터 다시 시작할 수 있습니다.");
+                        return;
+                    }
+                    if (transcript.length() == 0) {
+                        transcriptionFailed("음성이 인식되지 않았습니다. 파일의 음성과 모델 언어를 확인하거나 다른 파일로 다시 시도해 주세요.");
                         return;
                     }
                     result = new LocalResult(source, name, durationMs, spec, transcript);
-                    showTranscript(transcript);
+                    showTranscript();
                 });
             } catch (InterruptedException error) {
                 transcriptionFailed("로컬 음성 인식을 중단했습니다. 처음부터 다시 시작할 수 있습니다.");
@@ -514,26 +521,29 @@ public final class OfflineVoskActivity extends Activity {
         });
     }
 
-    private void showTranscript(JSONArray transcript) {
-        if (transcript.length() == 0) {
-            captionPreview.setText("인식된 자막이 없습니다.");
-            status.setText("음성이 인식되지 않았습니다. 파일의 음성과 모델 언어를 확인하거나 다른 파일로 다시 시도해 주세요.");
-            return;
-        }
-        captionPreview.setText(transcript.length() + "개 자막을 생성했습니다.\n" + transcript.optJSONObject(0).optString("original"));
+    private void showTranscript() {
+        showResultPreview("아직 인식된 자막이 없습니다.");
         status.setText("로컬 음성 인식 완료 · 편집이 가능한 자막으로 저장할 수 있습니다.");
+    }
+
+    private boolean hasUnsavedCaptions() { return result != null && result.cues.length() > 0; }
+
+    private void showResultPreview(String emptyText) {
+        if (!hasUnsavedCaptions()) { captionPreview.setText(emptyText); return; }
+        captionPreview.setText(result.name + " · " + result.model.title + "\n"
+                + result.cues.length() + "개 자막을 생성했습니다.\n" + result.cues.optJSONObject(0).optString("original"));
     }
 
     private void transcriptionFailed(String text) {
         runOnUiThread(() -> {
             if (destroyed) return;
-            captionPreview.setText("저장할 자막이 없습니다.");
-            status.setText(text);
+            showResultPreview("저장할 자막이 없습니다.");
+            status.setText(hasUnsavedCaptions() ? text + " 이전에 생성한 자막은 저장할 수 있습니다." : text);
         });
     }
 
     private void save() {
-        if (busy || result == null || result.cues.length() == 0) return;
+        if (busy || !hasUnsavedCaptions()) return;
         LocalResult snapshot = result;
         String name = "오프라인 자막 · " + snapshot.model.title + " · " + (snapshot.name == null ? "음성" : snapshot.name);
         Context context = getApplicationContext();
@@ -583,7 +593,7 @@ public final class OfflineVoskActivity extends Activity {
     }
 
     private void confirmUnsaved(Runnable onConfirmed) {
-        if (result != null && result.cues.length() > 0 && !finishing) {
+        if (hasUnsavedCaptions() && !finishing) {
             new AlertDialog.Builder(this).setTitle("저장하지 않은 자막")
                     .setMessage("오프라인 인식 결과를 작업 기록에 저장하지 않고 닫을까요?")
                     .setNegativeButton("취소", null)
