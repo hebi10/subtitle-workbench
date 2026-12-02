@@ -11,6 +11,7 @@ APP = "com.haebi.subtitle"
 RUNNER = APP + ".test/androidx.test.runner.AndroidJUnitRunner"
 MARKER = "uncommitted-transaction-ready"
 SUCCESS = re.compile(r"^OK \((\d+) tests?\)\s*$", re.MULTILINE)
+JOB_STORE_TEST_COUNT = 15
 
 
 def require(condition, message):
@@ -108,7 +109,7 @@ class DeviceQA:
 
     def run(self):
         self.force_stop()
-        self.test("JobStoreTest", 12)
+        self.test("JobStoreTest", JOB_STORE_TEST_COUNT)
         self.test("MediaChunksDeviceTest", 6)
         self.test("ProcessRecoveryDeviceTest", 1, phase="seed")
         self.force_stop()

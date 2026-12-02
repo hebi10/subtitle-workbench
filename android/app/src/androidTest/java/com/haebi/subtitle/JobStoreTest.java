@@ -34,7 +34,7 @@ public class JobStoreTest {
             Uri uri = Uri.fromFile(source);
             long sourceLength = source.length();
             SourceFingerprint identity = SourceFingerprint.read(context, uri, () -> false);
-            String id = store.create("content://test/original", "original", 421_000L, new JSONObject());
+            String id = store.create("content://test/original", "original", 421_000L, new JSONObject().put("translate", false));
             assertTrue(store.requiresOriginalIdentity(id));
             store.verifyOriginalIdentity(id, identity.sha256);
             store.saveTranscription(id, 0, new JSONObject(), new JSONArray("[{\"start\":0,\"end\":1,\"original\":\"saved\"}]"), 0);
