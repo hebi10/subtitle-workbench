@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { formatSrt, formatVtt, toSubtitleJson } from '../src/core.js';
 
 import {
   findActiveSubtitle,
@@ -139,4 +140,41 @@ test('failed or placeholder translations display original in preview rather than
     assert.deepEqual(formatSubtitleForMode(cue), { primary: 'Hello', secondary: '' });
     assert.deepEqual(formatSubtitleForMode(cue, 'both'), { primary: 'Hello', secondary: '' });
   }
+});
+
+test('imported Korean cue line breaks survive SRT, VTT and JSON export and preview', () => {
+  const original = '첫 줄: 자막입니다.\n둘째 줄: 이어집니다.';
+  const translated = 'First subtitle line.\nSecond subtitle line.';
+  const inputs = [
+    ['two-lines.srt', '\uFEFF1\r\n00:00:00,500 --> 00:00:02,000\r\n<i>첫 줄: 자막입니다.</i>\r\n둘째 줄: 이어집니다.'],
+    ['two-lines.vtt', 'WEBVTT\n\n00:00:00.500 --> 00:00:02.000\n첫 줄: 자막입니다.\n둘째 줄: 이어집니다.'],
+    ['two-lines.json', JSON.stringify([{ start: 0.5, end: 2, original: original.replace(/\n/g, '\r\n'), translated }])],
+  ];
+
+  for (const [name, text] of inputs) {
+    const cues = parseSubtitleFileText(text, name);
+    assert.equal(cues[0].original, original, name);
+    assert.equal(formatSubtitleForMode(cues[0], 'original').primary, original, name);
+    assert.equal(parseSubtitleFileText(formatSrt(cues, 'original'), 'saved.srt')[0].original, original);
+    assert.equal(parseSubtitleFileText(formatVtt(cues, 'original'), 'saved.vtt')[0].original, original);
+    assert.equal(parseSubtitleFileText(toSubtitleJson(cues), 'saved.json')[0].original, original);
+    if (name.endsWith('.json')) {
+      assert.equal(cues[0].translated, translated);
+      assert.deepEqual(formatSubtitleForMode(cues[0], 'both'), { primary: translated, secondary: original });
+    }
+  }
+});
+
+test('subtitle file import rejects empty cues and malformed timestamps with actionable messages', () => {
+  const invalid = [
+    ['invalid.srt', '1\n:: --> 00:00:02,000\n시간이 망가진 자막'],
+    ['invalid.vtt', 'WEBVTT\n\n00:01.000 --> 00:00.500\n시간이 망가진 자막'],
+    ['empty.json', '[]'],
+    ['bad-cue.json', '[{"start":2,"end":1,"original":"시간이 망가진 자막"}]'],
+    ['empty.srt', '1\n00:00:01,000 --> 00:00:02,000\n \n'],
+  ];
+  for (const [name, text] of invalid) {
+    assert.throws(() => parseSubtitleFileText(text, name), /읽을 수 있는 자막.*확인/, name);
+  }
+  assert.throws(() => parseSubtitleFileText('[{', 'invalid.json'), /JSON.*확인/);
 });

@@ -360,17 +360,17 @@ export function describeApiWorkload({ durationSeconds, fileCount = 1, chunkCount
 }
 
 export function subtitleText(subtitle, preferredField = 'translated') {
-  const preferred = cleanSubtitleText(subtitle?.[preferredField] ?? '');
+  const preferred = cleanCueText(subtitle?.[preferredField]);
   if (preferred) {
     return preferred;
   }
 
-  const translated = cleanSubtitleText(subtitle?.translated ?? '');
+  const translated = cleanCueText(subtitle?.translated);
   if (translated) {
     return translated;
   }
 
-  return cleanSubtitleText(subtitle?.original ?? subtitle?.text ?? '');
+  return cleanCueText(subtitle?.original ?? subtitle?.text);
 }
 
 export function cleanSubtitleText(text) {
@@ -378,6 +378,15 @@ export function cleanSubtitleText(text) {
     .replace(/\s+/g, ' ')
     .replace(/\s+([,.!?;:])/g, '$1')
     .trim();
+}
+
+// A blank line separates cues in SRT/VTT. Normalize per line without inserting a cue delimiter.
+export function cleanCueText(text) {
+  return String(text ?? '')
+    .split(/\r\n?|\n/)
+    .map(cleanSubtitleText)
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function sanitizeFileBase(fileName) {

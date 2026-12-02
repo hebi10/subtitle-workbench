@@ -2,9 +2,12 @@ package com.haebi.subtitle;
 
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.res.AssetFileDescriptor;
 import android.database.DatabaseErrorHandler;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -13,11 +16,61 @@ import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.After;
 import org.junit.runner.RunWith;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public class JobStoreTest {
+    @Test public void sameLengthReplacementCannotResumeOverSavedCloudCaptions() throws Exception {
+        Context context = isolatedDatabaseContext();
+        File source = File.createTempFile("unchanged-uri-", ".audio", context.getCacheDir());
+        try (JobStore store = new JobStore(context)) {
+            Files.write(source.toPath(), "source-a".getBytes(StandardCharsets.UTF_8));
+            Uri uri = Uri.fromFile(source);
+            long sourceLength = source.length();
+            SourceFingerprint identity = SourceFingerprint.read(context, uri, () -> false);
+            String id = store.create("content://test/original", "original", 421_000L, new JSONObject());
+            assertTrue(store.requiresOriginalIdentity(id));
+            store.verifyOriginalIdentity(id, identity.sha256);
+            store.saveTranscription(id, 0, new JSONObject(), new JSONArray("[{\"start\":0,\"end\":1,\"original\":\"saved\"}]"), 0);
+            store.setStatus(id, "paused", "");
+            Files.write(source.toPath(), "source-b".getBytes(StandardCharsets.UTF_8));
+            assertEquals(sourceLength, source.length());
+            String replacement = SourceFingerprint.read(context, uri, () -> false).sha256;
+            assertThrows(IllegalStateException.class, () -> store.verifyOriginalIdentity(id, replacement));
+            assertEquals("saved", store.cues(id).getJSONObject(0).getString("original"));
+            assertFalse(store.hasTranscription(id, 1));
+            store.verifyOriginalIdentity(id, identity.sha256);
+        } finally { Files.deleteIfExists(source.toPath()); }
+    }
+
+    @Test public void legacyCheckpointsOnlyContinueWhenNoAdditionalAudioIsNeeded() throws Exception {
+        try (JobStore store = new JobStore(isolatedDatabaseContext())) {
+            JSONArray saved = new JSONArray("[{\"start\":0,\"end\":1,\"original\":\"old\"}]");
+            String partial = store.create("content://test/legacy-partial", "old audio", 421_000L, new JSONObject());
+            String readyForTranslation = store.create("content://test/legacy-text", "old text", 60_000L, new JSONObject());
+            store.saveTranscription(partial, 0, new JSONObject(), saved, 1);
+            store.saveTranscription(readyForTranslation, 0, new JSONObject(), saved, 1);
+            assertThrows(IllegalStateException.class, () -> store.requiresOriginalIdentity(partial));
+            assertEquals("old", store.cues(partial).getJSONObject(0).getString("original"));
+            assertFalse(store.requiresOriginalIdentity(readyForTranslation));
+        }
+    }
+
+    @Test public void pipeCannotEstablishIdentityForSeparatelyOpenedMediaExtraction() throws Exception {
+        ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+        try (AssetFileDescriptor source = new AssetFileDescriptor(pipe[0], 0, AssetFileDescriptor.UNKNOWN_LENGTH)) {
+            pipe[1].close();
+            IOException failure = assertThrows(IOException.class, () -> SourceFingerprint.readDescriptor(source, new AtomicLong(), () -> false));
+            assertEquals(SourceFingerprint.UNVERIFIABLE, failure.getMessage());
+        }
+    }
+
     @Test public void preparedJobsCannotAutoRunAndPausedModelChangeKeepsSavedWork() throws Exception {
         try (JobStore store = new JobStore(ApplicationProvider.getApplicationContext())) {
             String id = store.createPrepared("content://test/prepared", "prepared", 420_000L, new JSONObject());

@@ -15,6 +15,7 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import org.json.JSONException;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.io.File;
@@ -57,6 +58,7 @@ public final class EditorialNativeScreensDeviceTest {
                 theme[0] = NativeDesignSystem.isDark(activity) ? "dark" : "light";
             });
             screenshot("on-device-" + theme[0]);
+            assertMicrophoneDraftRestored(screen, "확정된 자막 2개", "완료 자막 저장 및 편집", "인식 종료");
         }
     }
 
@@ -86,6 +88,7 @@ public final class EditorialNativeScreensDeviceTest {
                 theme[0] = NativeDesignSystem.isDark(activity) ? "dark" : "light";
             });
             screenshot("cloud-live-" + theme[0]);
+            assertMicrophoneDraftRestored(screen, "확정 자막 2개", "자막 작업 기록 저장 및 편집", "인식 종료 및 결과 확정");
         }
     }
 
@@ -115,6 +118,39 @@ public final class EditorialNativeScreensDeviceTest {
             });
             screenshot("vosk-local-" + theme[0]);
         }
+    }
+
+    private static <T extends Activity> void assertMicrophoneDraftRestored(
+            ActivityScenario<T> screen, String countLabel, String saveLabel, String stopLabel) {
+        String lastLine = "재생성 뒤에도 이어지는 둘째 문장";
+        screen.onActivity(activity -> {
+            Object retained = activity.onRetainNonConfigurationInstance();
+            assertTrue("Microphone retains a draft state", retained instanceof MicrophoneDraftState);
+            OnDeviceCueDraft cues = ((MicrophoneDraftState) retained).cues;
+            assertEquals(0, cues.size());
+            try {
+                assertTrue(cues.add("확정된 첫째 문장", 0, 800));
+                assertTrue(cues.add(lastLine, 1_000, 2_000));
+            } catch (JSONException error) {
+                throw new AssertionError("Could not prepare confirmed test captions", error);
+            }
+        });
+
+        screen.recreate();
+        screen.onActivity(activity -> {
+            Object retained = activity.onRetainNonConfigurationInstance();
+            assertTrue("Recreated microphone has a draft state", retained instanceof MicrophoneDraftState);
+            assertEquals(2, ((MicrophoneDraftState) retained).cues.size());
+            View root = activity.findViewById(android.R.id.content);
+            assertText(root, countLabel);
+            assertText(root, lastLine);
+            Button save = button(root, saveLabel);
+            Button stop = button(root, stopLabel);
+            assertNotNull(save);
+            assertTrue("Confirmed captions can be saved after recreation", save.isEnabled());
+            assertNotNull(stop);
+            assertFalse("Recreation must not start recognition", stop.isEnabled());
+        });
     }
 
     private static int absoluteY(View view) {

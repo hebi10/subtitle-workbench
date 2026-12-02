@@ -1,4 +1,4 @@
-import { cleanSubtitleText, sortSubtitles } from './core.js';
+import { cleanCueText, cleanSubtitleText, sortSubtitles } from './core.js';
 
 const DEFAULT_MAX_TEXT_LENGTH = 42;
 const DEFAULT_MAX_DURATION = 4.5;
@@ -27,7 +27,7 @@ export function filterSubtitles(subtitles, { query = '', status = 'all', ...qual
       .map((value) => String(value ?? '').toLowerCase())
       .join(' ');
 
-    return haystack.includes(normalizedQuery);
+    return haystack.replace(/\r\n?|\n/g, ' ').includes(normalizedQuery);
   });
 }
 
@@ -81,10 +81,10 @@ export function updateSubtitleTextAt(subtitles, index, field, value) {
 
     const next = {
       ...subtitle,
-      [safeField]: cleanSubtitleText(value),
+      [safeField]: cleanCueText(value),
     };
 
-    if (safeField === 'translated' && next.translated !== cleanSubtitleText(subtitle.translated ?? '')) {
+    if (safeField === 'translated' && next.translated !== cleanCueText(subtitle.translated)) {
       if (next.translated && !isFailureMarker(next.translated)) {
         next.status = 'edited';
         delete next.translationError;
@@ -275,8 +275,8 @@ function mergeSubtitleRun(subtitles) {
     ...first,
     start: roundSeconds(toNumber(first.start, 0)),
     end: roundSeconds(Math.max(...subtitles.map((subtitle) => toNumber(subtitle.end, 0)))),
-    original: cleanSubtitleText(subtitles.map((subtitle) => subtitle.original ?? subtitle.text ?? '').join(' ')),
-    translated: cleanSubtitleText(subtitles.map((subtitle) => subtitle.translated ?? '').join(' ')),
+    original: cleanCueText(subtitles.map((subtitle) => subtitle.original ?? subtitle.text ?? '').join(' ')),
+    translated: cleanCueText(subtitles.map((subtitle) => subtitle.translated ?? '').join(' ')),
   };
 
   const failed = subtitles.find((subtitle) => subtitle.status === 'failed');
@@ -309,25 +309,22 @@ function isFailureMarker(value) {
 }
 
 function splitTextInHalf(value) {
-  const text = cleanSubtitleText(value);
+  const text = cleanCueText(value);
   if (!text) {
     return ['', ''];
   }
 
-  const words = text.split(/\s+/).filter(Boolean);
+  const words = [...text.matchAll(/\S+/g)];
   if (words.length <= 1) {
     const units = graphemes(text);
     const midpoint = Math.ceil(units.length / 2);
     return [units.slice(0, midpoint).join('').trim(), units.slice(midpoint).join('').trim()];
   }
 
-  const midpoint = Math.ceil(words.length / 2);
-  return [
-    cleanSubtitleText(words.slice(0, midpoint).join(' ')),
-    cleanSubtitleText(words.slice(midpoint).join(' ')),
-  ];
+  const midpoint = words[Math.ceil(words.length / 2)].index;
+  return [text.slice(0, midpoint).trimEnd(), text.slice(midpoint)];
 }
 
 function joinSubtitleText(first, second) {
-  return cleanSubtitleText([first, second].filter(Boolean).join(' '));
+  return cleanCueText([first, second].filter(Boolean).join(' '));
 }

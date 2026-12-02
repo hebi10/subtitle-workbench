@@ -3,6 +3,7 @@ package com.haebi.subtitle;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -23,12 +24,12 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
-import org.json.JSONArray;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -39,7 +40,7 @@ public final class OnDeviceRecognitionActivity extends Activity {
     private static final String[] LANGUAGES = {"ko-KR", "en-US", "ja-JP", "zh-CN"};
 
     private final ExecutorService storage = Executors.newSingleThreadExecutor();
-    private final OnDeviceCueDraft draft = new OnDeviceCueDraft();
+    private MicrophoneDraftState draftState = new MicrophoneDraftState();
     private SpeechRecognizer modelRecognizer;
     private SpeechRecognizer recognizer;
     private Spinner language;
@@ -47,8 +48,8 @@ public final class OnDeviceRecognitionActivity extends Activity {
     private Button startButton, stopButton, saveButton, downloadButton, checkButton;
     private TextView status, partial, completed;
     private NativeDesignSystem.RecognitionStatus captureStatus;
-    private long recordingOriginMs = -1, utteranceStartMs;
-    private boolean recognizing, saving, finishing, destroyed, finalizing, heardSpeech;
+    private long utteranceStartMs;
+    private boolean recognizing, saving, finishing, destroyed, finalizing, heardSpeech, awaitingMicrophonePermission;
     private int recognitionAttempt;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable finalResultTimeout = () -> {
@@ -59,23 +60,33 @@ public final class OnDeviceRecognitionActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         setTitle("자막라인 · 온디바이스 마이크");
+        if (getLastNonConfigurationInstance() instanceof MicrophoneDraftState) {
+            draftState = (MicrophoneDraftState) getLastNonConfigurationInstance();
+        }
         buildView();
+        renderDraft();
         if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
             showStatus("이 기기에서는 온디바이스 음성 인식이 제공되지 않습니다. Android 12 이상과 설치된 인식 엔진이 필요합니다.");
             startButton.setEnabled(false);
             checkButton.setEnabled(false);
             downloadButton.setEnabled(false);
-            return;
+        } else {
+            try {
+                modelRecognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+                showStatus("기기 온디바이스 인식 서비스가 있습니다. 선택한 언어 모델은 아직 확인되지 않았으니 '언어 지원 확인'을 먼저 선택하세요.");
+            } catch (RuntimeException error) {
+                showStatus("온디바이스 음성 인식 서비스를 시작할 수 없습니다.");
+                startButton.setEnabled(false);
+                checkButton.setEnabled(false);
+                downloadButton.setEnabled(false);
+            }
         }
-        try {
-            modelRecognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
-            showStatus("기기 온디바이스 인식 서비스가 있습니다. 선택한 언어 모델은 아직 확인되지 않았으니 '언어 지원 확인'을 먼저 선택하세요.");
-        } catch (RuntimeException error) {
-            showStatus("온디바이스 음성 인식 서비스를 시작할 수 없습니다.");
-            startButton.setEnabled(false);
-            checkButton.setEnabled(false);
-            downloadButton.setEnabled(false);
-        }
+        if (draftState.pendingSave() != null) observeSave(draftState.pendingSave());
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        draftState.languageIndex = language.getSelectedItemPosition();
+        return draftState;
     }
 
     private void buildView() {
@@ -108,6 +119,7 @@ public final class OnDeviceRecognitionActivity extends Activity {
         language = new Spinner(this);
         language.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
                 new String[]{"한국어", "English", "日本語", "中文"}));
+        language.setSelection(draftState.languageIndex);
         language.setContentDescription("인식 언어");
         NativeDesignSystem.language(language, density);
         preparation.addView(language, new LinearLayout.LayoutParams(-1, -2));
@@ -223,15 +235,17 @@ public final class OnDeviceRecognitionActivity extends Activity {
     }
 
     private void requestStart() {
-        if (modelRecognizer == null || recognizing || saving) return;
+        if (modelRecognizer == null || recognizing || saving || awaitingMicrophonePermission) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            awaitingMicrophonePermission = true;
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO_PERMISSION);
         } else startListening();
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
-        if (code == AUDIO_PERMISSION) {
+        if (code == AUDIO_PERMISSION && awaitingMicrophonePermission) {
+            awaitingMicrophonePermission = false;
             if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) startListening();
             else captureStatus.show("마이크 권한이 거부되어 인식을 시작할 수 없습니다.", false);
         }
@@ -249,9 +263,8 @@ public final class OnDeviceRecognitionActivity extends Activity {
         saveButton.setEnabled(false);
         checkButton.setEnabled(false);
         downloadButton.setEnabled(false);
-        long now = SystemClock.elapsedRealtime();
-        if (recordingOriginMs < 0) recordingOriginMs = now;
-        utteranceStartMs = now - recordingOriginMs;
+        language.setEnabled(false);
+        utteranceStartMs = draftState.elapsedFromFirstCapture(SystemClock.elapsedRealtime());
         partial.setText("마이크 입력 대기");
         captureStatus.show("마이크 준비 중…", true);
         try {
@@ -287,13 +300,14 @@ public final class OnDeviceRecognitionActivity extends Activity {
         recognizing = false;
         releaseRecognizer(cancelCapture);
         captureStatus.hideProgress();
-        NativeDesignSystem.setWorkflowStep(workflow, draft.size() > 0 ? 2 : 0,
+        NativeDesignSystem.setWorkflowStep(workflow, draftState.cues.size() > 0 ? 2 : 0,
                 getResources().getDisplayMetrics().density);
         startButton.setEnabled(modelRecognizer != null && !saving);
         stopButton.setEnabled(false);
-        saveButton.setEnabled(draft.size() > 0 && !saving);
+        saveButton.setEnabled(draftState.cues.size() > 0 && !saving);
         checkButton.setEnabled(modelRecognizer != null && !saving);
         downloadButton.setEnabled(modelRecognizer != null && !saving);
+        language.setEnabled(!saving);
     }
 
     private void releaseRecognizer(boolean cancelCapture) {
@@ -339,8 +353,8 @@ public final class OnDeviceRecognitionActivity extends Activity {
                 String text = firstResult(results);
                 if (!text.isEmpty()) {
                     try {
-                        draft.add(text, utteranceStartMs, SystemClock.elapsedRealtime() - recordingOriginMs);
-                        completed.setText("확정된 자막 " + draft.size() + "개\n마지막 문장: " + text);
+                        draftState.cues.add(text, utteranceStartMs, draftState.elapsedFromFirstCapture(SystemClock.elapsedRealtime()));
+                        renderDraft();
                         partial.setText("다음 문장은 인식을 다시 시작하세요.");
                         captureStatus.show("문장 인식 완료 · 계속 인식하거나 저장할 수 있습니다.", false);
                     } catch (Exception error) {
@@ -372,39 +386,53 @@ public final class OnDeviceRecognitionActivity extends Activity {
     }
 
     private void save() {
-        if (recognizing || saving || draft.size() == 0) return;
+        if (recognizing || saving || draftState.cues.size() == 0) return;
+        String title = "온디바이스 마이크 " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA).format(new Date());
+        Context context = getApplicationContext();
+        try {
+            observeSave(draftState.save(storage, cues -> {
+                try (JobStore store = new JobStore(context)) { return store.importCues(title, cues); }
+            }));
+        } catch (Exception error) {
+            captureStatus.show("자막 확인에 실패했습니다. 다시 시도해 주세요.", false);
+        }
+    }
+
+    private void renderDraft() {
+        if (draftState.cues.size() == 0) return;
+        completed.setText("확정된 자막 " + draftState.cues.size() + "개\n마지막 문장: " + draftState.cues.lastLine());
+        NativeDesignSystem.setWorkflowStep(workflow, 2, getResources().getDisplayMetrics().density);
+        saveButton.setEnabled(!recognizing && !saving);
+    }
+
+    private void observeSave(CompletableFuture<String> pending) {
         saving = true;
         NativeDesignSystem.setWorkflowStep(workflow, 2, getResources().getDisplayMetrics().density);
         saveButton.setEnabled(false);
         startButton.setEnabled(false);
+        checkButton.setEnabled(false);
+        downloadButton.setEnabled(false);
+        language.setEnabled(false);
         captureStatus.show("자막을 저장하는 중…", true);
-        final JSONArray cues;
-        try { cues = draft.snapshot(); }
-        catch (Exception error) { saving = false; endListening(false); captureStatus.show("자막 확인에 실패했습니다.", false); return; }
-        String title = "온디바이스 마이크 " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA).format(new Date());
-        storage.execute(() -> {
-            try (JobStore store = new JobStore(getApplicationContext())) {
-                String jobId = store.importCues(title, cues);
-                runOnUiThread(() -> {
-                    if (destroyed) return;
-                    setResult(RESULT_OK, new Intent().putExtra("jobId", jobId));
-                    finishing = true;
-                    finish();
-                });
-            } catch (Exception error) {
-                runOnUiThread(() -> {
-                    if (destroyed) return;
-                    saving = false;
-                    endListening(false);
-                    captureStatus.show("저장에 실패했습니다. 저장 공간을 확인하고 다시 시도하세요.", false);
-                });
+        pending.whenComplete((jobId, error) -> runOnUiThread(() -> {
+            if (destroyed) return;
+            if (error != null) {
+                draftState.clearFailedSave(pending);
+                saving = false;
+                endListening(false);
+                captureStatus.show("저장에 실패했습니다. 저장 공간을 확인하고 다시 시도하세요.", false);
+                return;
             }
-        });
+            setResult(RESULT_OK, new Intent().putExtra("jobId", jobId));
+            finishing = true;
+            finish();
+        }));
     }
 
     private void closeRequested() {
+        if (saving) return;
         cancelListening("마이크 인식을 중단했습니다. 확정된 자막은 유지됩니다.");
-        if (draft.size() > 0 && !finishing) {
+        if (draftState.cues.size() > 0 && !finishing) {
             new AlertDialog.Builder(this).setTitle("저장하지 않은 자막")
                     .setMessage("인식된 자막을 저장하지 않고 닫을까요?")
                     .setNegativeButton("취소", null)
@@ -421,6 +449,7 @@ public final class OnDeviceRecognitionActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        awaitingMicrophonePermission = false;
         cancelListening("마이크 인식을 중단했습니다. 확정된 자막은 유지됩니다.");
         captureStatus.hideProgress();
         super.onStop();

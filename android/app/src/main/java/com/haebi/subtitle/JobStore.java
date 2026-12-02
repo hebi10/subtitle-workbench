@@ -23,12 +23,13 @@ public final class JobStore extends SQLiteOpenHelper {
     public static final long MAX_DURATION_MS = 180L * 60 * 1000;
     public static final long PADDING_MS = 500;
     public static final int BATCH_SIZE = 30;
+    private static final String LEGACY_ORIGINAL_UNKNOWN = "이전 버전에서 저장한 자막의 원본을 확인할 수 없습니다. 저장된 자막은 보관되며, 파일에서 남은 자막을 만들려면 새 작업을 시작해 주세요.";
     private static final int MAX_PAYLOAD = 16 * 1024 * 1024;
     private static final int PAYLOAD_PART_CHARS = 64 * 1024;
     static final Object WORKER_LOCK = new Object();
     private static final ConcurrentHashMap<String, RunClock> RUN_CLOCKS = new ConcurrentHashMap<>();
 
-    public JobStore(Context context) { super(context.getApplicationContext(), "subtitle_jobs.db", null, 2); }
+    public JobStore(Context context) { super(context.getApplicationContext(), "subtitle_jobs.db", null, 3); }
 
     @Override public void onConfigure(SQLiteDatabase db) {
         db.setForeignKeyConstraintsEnabled(true);
@@ -43,6 +44,7 @@ public final class JobStore extends SQLiteOpenHelper {
         // Small rows avoid Android CursorWindow's per-row limit even for a large transcript.
         db.execSQL("CREATE TABLE payloads (job_id TEXT NOT NULL REFERENCES jobs(id), chunk_index INTEGER NOT NULL, kind TEXT NOT NULL, batch_index INTEGER NOT NULL, part_index INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(job_id,chunk_index,kind,batch_index,part_index))");
         addProgressColumns(db);
+        addOriginalIdentity(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -51,6 +53,11 @@ public final class JobStore extends SQLiteOpenHelper {
             // Version 1's updated_at also includes UI/status changes. Leave its unknown
             // checkpoint time as 0 rather than presenting a status write as a saved result.
         }
+        if (oldVersion < 3) addOriginalIdentity(db);
+    }
+
+    private static void addOriginalIdentity(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE jobs ADD COLUMN source_sha256 TEXT NOT NULL DEFAULT ''");
     }
 
     private static void addProgressColumns(SQLiteDatabase db) {
@@ -100,6 +107,7 @@ public final class JobStore extends SQLiteOpenHelper {
                 ContentValues values = new ContentValues();
                 values.put("uri", uri); values.put("name", name == null ? "자막" : name.substring(0, Math.min(name.length(), 512)));
                 values.put("duration_ms", durationMs);
+                values.put("source_sha256", "");
                 values.put("settings", AppSettings.checked(settings == null ? new JSONObject() : settings).toString());
                 values.put("updated_at", System.currentTimeMillis());
                 db.update("jobs", values, "id=?", new String[]{id});
@@ -231,6 +239,45 @@ public final class JobStore extends SQLiteOpenHelper {
                 .put("createdAt", number(cursor, "created_at")).put("updatedAt", number(cursor, "updated_at"));
             return result.put("progress", progressSnapshot(result, cursor));
         } catch (JSONException error) { throw corrupt(); }
+    }
+
+    boolean requiresOriginalIdentity(String id) {
+        try (Cursor proof = originalIdentity(getReadableDatabase(), id)) {
+            if (!proof.getString(0).isEmpty()) return true;
+            boolean remainingAudio = proof.getInt(1) != 0;
+            if (remainingAudio && proof.getInt(2) != 0) throw new IllegalStateException(LEGACY_ORIGINAL_UNKNOWN);
+            return remainingAudio;
+        }
+    }
+
+    void verifyOriginalIdentity(String id, String observedSha256) {
+        if (!observedSha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("원본 파일 확인 정보가 올바르지 않습니다.");
+        transaction(db -> {
+            try (Cursor proof = originalIdentity(db, id)) {
+                String expected = proof.getString(0);
+                if (!expected.isEmpty()) {
+                    if (!expected.equals(observedSha256)) throw new IllegalStateException(SourceFingerprint.CHANGED);
+                    return;
+                }
+                if (proof.getInt(2) != 0) {
+                    if (proof.getInt(1) != 0) throw new IllegalStateException(LEGACY_ORIGINAL_UNKNOWN);
+                    return; // A text-only legacy continuation needs no newly attributed source.
+                }
+                ContentValues values = new ContentValues();
+                values.put("source_sha256", observedSha256);
+                db.update("jobs", values, "id=?", new String[]{id});
+            }
+        });
+    }
+
+    private static Cursor originalIdentity(SQLiteDatabase db, String id) {
+        Cursor proof = db.rawQuery("SELECT source_sha256,"
+                + " EXISTS(SELECT 1 FROM chunks WHERE job_id=jobs.id AND transcribed=0),"
+                + " EXISTS(SELECT 1 FROM chunks WHERE job_id=jobs.id AND transcribed=1)"
+                + " FROM jobs WHERE id=?", new String[]{id});
+        if (proof.moveToFirst()) return proof;
+        proof.close();
+        throw new IllegalArgumentException("저장된 작업을 찾을 수 없습니다.");
     }
 
     public void setStatus(String id, String status, String error) {

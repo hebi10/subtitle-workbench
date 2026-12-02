@@ -870,7 +870,8 @@ function filteredIndices() {
   const query = $('cueSearch').value.trim().toLocaleLowerCase();
   const filter = $('cueFilter').value;
   return history.present.flatMap((cue, index) => {
-    const matchesText = !query || `${cue.original || ''} ${cue.translated || ''}`.toLocaleLowerCase().includes(query);
+    const matchesText = !query || `${cue.original || ''} ${cue.translated || ''}`
+      .replace(/\r\n?|\n/g, ' ').toLocaleLowerCase().includes(query);
     const issue = issueReasons(cue, index).length > 0;
     const matchesFilter = filter === 'all' || (filter === 'untranslated' ? !(cue.translated || '').trim() : issue);
     return matchesText && matchesFilter ? [index] : [];
@@ -1138,10 +1139,14 @@ function jobDestinationWarning(job) {
   const destination = jobDestination(job);
   return `${destination.mode === 'relay' ? `테스트 서버 ${destination.origin}` : '개인 API'}로 준비한 작업입니다. API 설정에서 원래 연결로 전환해야 시작하거나 이어할 수 있습니다.`;
 }
+function canStartLocal() {
+  return fileGeneration.mode === 'unset' && fileGeneration.model?.installed === true;
+}
 function syncFileGeneration({ relay, matches, locked, draftMode }) {
   const { mode, model } = fileGeneration;
   const local = mode === 'local';
   const personal = mode === 'personal';
+  const localAvailable = canStartLocal();
   const personalReady = personal && !relay && connection.hasPersonalKey;
   const ready = personalReady || (local && Boolean(model?.installed));
   const fileAction = $('pickVideo');
@@ -1150,10 +1155,11 @@ function syncFileGeneration({ relay, matches, locked, draftMode }) {
   if (!busyNodes.has(fileAction)) fileAction.disabled = !ready || (personal && changingConnection);
   setupAction.hidden = ready;
   if (!busyNodes.has(setupAction)) setupAction.disabled = !settingsHydrated;
-  $('fileSetupAction').textContent = local ? '모델 다운로드' : personal ? 'API 키 설정' : '생성 방식 선택';
+  $('fileSetupAction').textContent = local ? '모델 다운로드' : personal ? 'API 키 설정'
+    : localAvailable ? '로컬 AI로 시작' : '생성 방식 선택';
   $('fileCapacity').hidden = !personal && !local;
   $('fileCapacity').textContent = local ? '최대 60분' : personal ? '최대 3시간' : '';
-  $('changeFileGeneration').hidden = !personal && !local;
+  $('changeFileGeneration').hidden = !personal && !local && !localAvailable;
   $('fileCloudDefaults').hidden = !personal;
   $('cloudTransmissionNotice').hidden = !personalReady || jobs.some(isPrepared);
   $('cloudTransmissionNotice').textContent = '추출한 오디오와 번역에 필요한 자막 텍스트를 OpenAI로 전송합니다. API 요금은 본인 계정에 청구됩니다.';
@@ -1164,9 +1170,11 @@ function syncFileGeneration({ relay, matches, locked, draftMode }) {
     : matches ? '연결 확인됨 · 파일 선택 가능' : '연결 저장됨 · 인증 확인 별도';
   const localState = model?.installed ? model.label + ' 모델 설치됨'
     : model ? model.label + ' 모델 설치 필요' : '영상에서 말하는 언어의 모델 선택 필요';
-  const status = local ? localState : personal ? personalState : '생성 방식 선택 · 로컬 AI 권장';
+  const modelReadiness = model?.installed ? localState + ' · 개인 API 불필요' : '모델 설치 필요 · 개인 API 불필요';
+  if ($('localModelReadiness').textContent !== modelReadiness) $('localModelReadiness').textContent = modelReadiness;
+  const status = local || localAvailable ? localState : personal ? personalState : '생성 방식 선택 · 로컬 AI 권장';
   const modeLabel = local ? '로컬 AI' : personal ? '개인 OpenAI API' : '미선택';
-  const state = local ? (ready ? 'verified' : 'missing')
+  const state = local || localAvailable ? (ready || localAvailable ? 'verified' : 'missing')
     : (personalReady ? (connectionError ? 'error' : matches ? 'verified' : 'saved') : 'missing');
   const fileSummary = local || personal ? modeLabel + ' · ' + status : status;
   if ($('connectionSummary').textContent !== fileSummary) $('connectionSummary').textContent = fileSummary;
@@ -1327,15 +1335,23 @@ $('jumpForm').addEventListener('submit', (event) => {
   focusCue(index);
   $('jumpHint').textContent = `자막 ${index + 1}로 이동했습니다. 검색과 필터를 전체로 변경했습니다.`;
 });
+async function saveFileGenerationMode(mode) {
+  await nativeCall('setFileGenerationMode', { mode });
+  fileGenerationRevision++;
+  fileGeneration = { ...fileGeneration, mode };
+  syncConnection();
+  await refresh();
+}
 $('fileGenerationChoices').addEventListener('change', (event) => {
-  const mode = event.target.value;
+  const control = event.target;
+  const mode = control.value;
   if (!['local', 'personal'].includes(mode)) return;
-  void run($('fileGenerationChoices'), async () => {
-    await nativeCall('setFileGenerationMode', { mode });
-    fileGenerationRevision++;
-    fileGeneration = { ...fileGeneration, mode };
-    syncConnection();
-    await refresh();
+  const focused = document.activeElement === control;
+  const navigation = navigationRevision;
+  void run($('fileGenerationChoices'), () => saveFileGenerationMode(mode)).then(() => {
+    if (focused && navigation === navigationRevision && view === 'settings' && document.activeElement === document.body) {
+      control.focus({ preventScroll: true });
+    }
   });
 });
 $('dismissFirstRunGuide').addEventListener('click', dismissFirstRunGuide);
@@ -1349,10 +1365,16 @@ function openFileSetup() {
   if (fileGeneration.mode === 'personal') return openPersonalFileSettings();
   return openSettings('fileGenerationSettings');
 }
+async function openFileAction() {
+  if (!canStartLocal()) return openFileSetup();
+  const navigation = navigationRevision;
+  await saveFileGenerationMode('local');
+  if (navigation === navigationRevision && view === 'video') focusFileSource();
+}
 function focusFileSource() {
   selectSource('file');
   if ($('pickVideo').disabled) {
-    if (fileGeneration.mode === 'local') {
+    if (fileGeneration.mode === 'local' || canStartLocal()) {
       $('openConnection').focus();
       $('openConnection').scrollIntoView({ block: 'center' });
     } else {
@@ -1435,7 +1457,7 @@ async function pickCloudVideo(cloudMode) {
 for (const [id, action] of Object.entries({
   startNewJob: () => show('video'),
   navVideo: () => show('video'), navJobs: () => show('jobs'), navResults: () => show('results'), navSettings: () => show('settings'),
-  openConnection: openFileSetup, openDefaultSettings: () => openSettings('defaultSettings'),
+  openConnection: openFileAction, openDefaultSettings: () => openSettings('defaultSettings'),
   changeFileGeneration: () => openSettings('fileGenerationSettings'),
   fileGenerationModel: () => nativeCall('openLocalModelManager'),
   fileGenerationApi: openPersonalFileSettings,
@@ -1495,7 +1517,15 @@ for (const [id, action] of Object.entries({
   openOnDevice: async () => { await flushSave(); await nativeCall('openOnDevice'); },
   openCloudLive: async () => { await flushSave(); await nativeCall('openCloudLive'); },
   openOfflineModel: async () => { await flushSave(); await nativeCall('openLocalModelManager'); },
-  importSubtitles: async () => { await flushSave(); const file = await nativeCall('importSubtitles'); if (!file) return; const cues = parseSubtitleFileText(file.text, file.name); if (!cues.length) throw new Error('읽을 수 있는 자막이 없습니다. SRT, VTT 또는 JSON 형식을 확인해 주세요.'); setLoadedJob(await nativeCall('importCues', { name: file.name, cues })); await show('editor'); await refresh(); },
+  importSubtitles: async () => {
+    await flushSave();
+    const file = await nativeCall('importSubtitles');
+    if (!file) return;
+    const cues = parseSubtitleFileText(file.text, file.name);
+    setLoadedJob(await nativeCall('importCues', { name: file.name, cues }));
+    await show('editor');
+    await refresh();
+  },
   preview: () => previewAt(0), retrySave: async () => { await flushSave(); message('변경 내용을 기기에 저장했습니다.'); },
   prevPage: () => changePage(-1), nextPage: () => changePage(1),
   undo: () => { if (!editable()) return; history = undoEdit(history); revision += 1; scheduleSave(); renderCues(); },
