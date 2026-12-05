@@ -158,6 +158,21 @@ try {
     assert($('#exportSubtitleCount').textContent === '1개', 'import must update export count');
   });
 
+  await check('import from the generate screen starts without previously selected media', async () => {
+    $('#tab-generate').click();
+    await selectVideos(['unsubmitted.mp4']);
+    assert($('#videoPreview').hasAttribute('src'), 'selected media must be ready before import');
+    const before = resultOptions().length;
+    const subtitle = new File(['1\n00:00:00,000 --> 00:00:02,000\nSeparate text\n'], 'separate.srt', { type: 'text/plain' });
+    Object.defineProperty($('#subtitleFile'), 'files', { configurable: true, value: [subtitle] });
+    change($('#subtitleFile'));
+    await waitFor(() => resultOptions().length === before + 1 && !$('#subtitleFile').disabled, 'independent subtitle import');
+    assert($('#tab-edit').getAttribute('aria-selected') === 'true', 'successful import must open the editor');
+    assert($('#videoPreview').hidden && !$('#videoPreview').hasAttribute('src'), 'import must not inherit unsubmitted media');
+    assert($('#startButton').disabled, 'unsubmitted media must not remain queued for generation');
+    assert(rowCount() === 1, 'imported cue must remain editable');
+  });
+
   let firstId;
   let secondId;
   await check('two-file batch retains both selectable results and exports the selected filename', async () => {
@@ -250,6 +265,8 @@ try {
   });
 
   await check('imported subtitle is selectable editable and exports its own filename', async () => {
+    chooseResult(firstId);
+    assert(!$('#videoPreview').hidden && $('#fileMeta').textContent.includes('first.mp4'), 'prior result must have its own media');
     const before = resultOptions().length;
     const subtitle = new File(['1\n00:00:00,000 --> 00:00:02,000\nImported text\n'], 'imported.srt', { type: 'text/plain' });
     Object.defineProperty($('#subtitleFile'), 'files', { configurable: true, value: [subtitle] });
@@ -257,13 +274,26 @@ try {
     await waitFor(() => resultOptions().length === before + 1 && !$('#subtitleFile').disabled, 'subtitle import');
     const imported = resultOptions().find((option) => option.textContent.includes('imported.srt'));
     assert(imported, 'imported result missing');
-    chooseResult(imported.value);
+    assert($('#videoPreview').hidden && !$('#videoPreview').hasAttribute('src'), 'import must not inherit prior result media');
     translated().value = '가져온 자막 수정';
     change(translated());
     assertDownloadName('imported');
     chooseResult(firstId);
+    assert(!$('#videoPreview').hidden && $('#fileMeta').textContent.includes('first.mp4'), 'prior result must retain its original media');
     chooseResult(imported.value);
+    assert($('#videoPreview').hidden, 'import must remain detached after switching results');
     assert(translated().value === '가져온 자막 수정', 'imported edit must survive switching');
+
+    const media = new File(['fixture video'], 'explicit-attachment.mp4', { type: 'video/mp4' });
+    Object.defineProperty($('#attachMediaFile'), 'files', { configurable: true, value: [media] });
+    change($('#attachMediaFile'));
+    await waitFor(() => !$('#attachMediaFile').disabled, 'explicit media attachment');
+    assert(!$('#videoPreview').hidden && $('#fileMeta').textContent.includes(media.name), 'explicit attachment must update the imported result');
+    assert(translated().value === '가져온 자막 수정', 'attaching media must preserve subtitle edits');
+    chooseResult(firstId);
+    assert($('#fileMeta').textContent.includes('first.mp4'), 'explicit attachment must not replace prior result media');
+    chooseResult(imported.value);
+    assert($('#fileMeta').textContent.includes(media.name), 'explicit attachment must survive switching results');
   });
   await check('translation failure preserves original and retry does not transcribe again', async () => {
     const before = resultOptions().length;

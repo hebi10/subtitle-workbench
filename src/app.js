@@ -786,6 +786,9 @@ async function handleSubtitleFileSelect() {
   try {
     const text = await file.text();
     const subtitles = parseSubtitleFileText(text, file.name);
+    clearOutputs();
+    resetStepStatuses();
+    restoreResultMedia();
     saveNewResult(subtitles, file.name);
     activateTab('edit');
   } catch (error) {
@@ -1296,18 +1299,7 @@ async function restoreResult(id) {
     clearError();
     clearOutputs();
     resetStepStatuses();
-    state.file = entry.sourceFile;
-    state.selectedFiles = entry.sourceFile ? [entry.sourceFile] : [];
-    state.duration = entry.duration;
-    if (state.fileUrl) URL.revokeObjectURL(state.fileUrl);
-    state.fileUrl = entry.sourceFile ? URL.createObjectURL(entry.sourceFile) : null;
-    if (state.fileUrl) refs.videoPreview.src = state.fileUrl;
-    else { refs.videoPreview.removeAttribute('src'); refs.videoPreview.load(); }
-    refs.fileMeta.textContent = entry.sourceFile
-      ? `${entry.sourceFile.name} · ${formatBytes(entry.sourceFile.size)}`
-      : entry.restoredFromWorkspace ? '복구된 자막 · 편집 탭에서 원본 미디어를 다시 연결할 수 있습니다.'
-        : '자막 파일 · 영상 또는 오디오를 선택해 미리 볼 수 있습니다.';
-    refs.durationValue.textContent = secondsToClock(state.duration);
+    restoreResultMedia(entry);
     state.activeResultId = entry.id;
     state.outputFileName = entry.fileName;
     state.editHistory = entry.editHistory;
@@ -1327,6 +1319,26 @@ async function restoreResult(id) {
   } finally {
     setBusy(false);
   }
+}
+
+function restoreResultMedia({ sourceFile = null, duration = 0, restoredFromWorkspace = false } = {}) {
+  state.file = sourceFile;
+  state.selectedFiles = sourceFile ? [sourceFile] : [];
+  state.duration = duration;
+  refs.fileInput.value = '';
+  if (state.fileUrl) URL.revokeObjectURL(state.fileUrl);
+  state.fileUrl = sourceFile ? URL.createObjectURL(sourceFile) : null;
+  if (state.fileUrl) {
+    refs.videoPreview.src = state.fileUrl;
+  } else {
+    refs.videoPreview.removeAttribute('src');
+    refs.videoPreview.load();
+  }
+  refs.fileMeta.textContent = sourceFile
+    ? `${sourceFile.name} · ${formatBytes(sourceFile.size)}`
+    : restoredFromWorkspace ? '복구된 자막 · 편집 탭에서 원본 미디어를 다시 연결할 수 있습니다.'
+      : '자막 파일 · 영상 또는 오디오를 선택해 미리 볼 수 있습니다.';
+  refs.durationValue.textContent = secondsToClock(duration);
 }
 
 function applyEdit(subtitles) {
@@ -1904,7 +1916,7 @@ function renderSubtitlePlayer() {
   refs.subtitlePanel.hidden = !hasMedia || state.playerSubtitles.length === 0;
   refs.mediaEmptyState.hidden = hasMedia;
   refs.mediaEmptyState.textContent = state.playerSubtitles.length > 0
-    ? '자막을 확인할 영상이나 오디오를 생성 탭에서 선택해 주세요.'
+    ? '편집 탭에서 영상·오디오를 연결하면 재생하면서 자막을 확인할 수 있습니다.'
     : '영상이나 오디오를 선택하면 이곳에서 미리 볼 수 있습니다.';
   refs.subtitleOffsetValue.textContent = `${state.subtitleOffsetSeconds.toFixed(1)}초`;
 
