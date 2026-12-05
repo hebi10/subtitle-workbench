@@ -103,6 +103,13 @@ test('4-A desktop and mobile workspaces preserve UI, source import and exports',
             assert.ok(languages && prepare && start && prepare.y >= languages.y + languages.height - 1
               && start.y >= prepare.y && start.y + start.height <= controls.y + controls.height,
               'Generation preflight and execution sit directly below the language settings in the input area');
+            if (width <= 390) {
+              for (const selector of ['#dropzone', '#generateImportSubtitles', 'a[href="#connectionSettings"]']) {
+                const action = await page.locator(selector).boundingBox();
+                assert.ok(action && action.y >= 0 && action.y + action.height <= 844,
+                  `${selector} is fully visible in the first viewport at ${width}px`);
+              }
+            }
             assert.equal(await page.locator('#startButton').evaluate(n => n.form?.id), 'settingsForm');
             assert.equal(await page.locator('#cancelButton').evaluate(n => n.form?.id), 'settingsForm');
             if (width === 1280) assert.ok(preview.x > controls.x + controls.width - 2, 'Desktop preview must be on the right');
@@ -141,6 +148,12 @@ test('4-A desktop and mobile workspaces preserve UI, source import and exports',
     await page.screenshot({ path: join(out, 'design-W01-1440-light.png'), animations: 'disabled' });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.locator('.workspace-tabs').evaluate(node => getComputedStyle(node).flexDirection), 'row');
+    await page.getByRole('link', { name: 'API 연결 설정' }).focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'connectionSettings');
+    await page.getByRole('link', { name: '생성 준비 확인' }).focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'generationActions');
     await page.setViewportSize({ width: 1280, height: 844 });
     await page.locator('#subtitleFile').setInputFiles({
       name: '4a-fixture.srt',

@@ -34,12 +34,10 @@
         <p class="workflow-hint">파일 준비 → 자막 편집 → 다운로드</p>
 
         <section class="workspace-local-storage" aria-label="이 브라우저의 자막 자동 저장">
-          <div>
-            <p id="workspaceStorageStatus" role="status" aria-live="polite" data-state="loading">기기 저장 상태 확인 중</p>
-            <p id="workspaceStorageHelp">켜면 자막·파일명·싱크·번역 상태를 암호화하지 않고 이 브라우저에 저장합니다. 영상·API 키 제외. 공용 기기에서는 사용하지 마세요. 사이트 데이터 삭제 시 사라질 수 있습니다.</p>
-          </div>
+          <p id="workspaceStorageStatus" role="status" aria-live="polite" data-state="loading">기기 저장 상태 확인 중</p>
           <button id="workspaceStorageToggle" class="ghost-button" type="button" aria-describedby="workspaceStorageHelp" disabled>자동 저장 켜기</button>
           <button id="workspaceStorageRetry" class="ghost-button" type="button" hidden>다시 저장</button>
+          <p id="workspaceStorageHelp">자막·파일명·싱크·번역 상태를 암호화 없이 저장합니다. 영상·API 키 제외. 공용 기기에서는 사용하지 마세요. 사이트 데이터를 지우면 사라질 수 있습니다.</p>
         </section>
         <section id="jobResults" class="job-results" aria-label="파일별 작업 결과" hidden>
           <label for="jobResultSelect">작업 결과</label>
@@ -61,12 +59,19 @@
               <p class="studio-panel-description">영상 또는 오디오 파일로 자막을 생성합니다.</p>
             </div>
 
-            <label id="dropzone" class="file-drop" for="videoFile">
-              <input id="videoFile" class="visually-hidden-file" type="file" accept="video/*,audio/*" multiple />
-              <span class="es-icon es-icon--video" aria-hidden="true"></span>
-              <span class="file-drop-title">영상 또는 오디오 선택</span>
-              <span id="fileMeta" class="file-drop-meta">MP4, MOV, WEBM, MP3, M4A</span>
-            </label>
+            <div class="source-selection">
+              <label id="dropzone" class="file-drop" for="videoFile">
+                <input id="videoFile" class="visually-hidden-file" type="file" accept="video/*,audio/*" multiple />
+                <span class="es-icon es-icon--video" aria-hidden="true"></span>
+                <span class="file-drop-title">영상 또는 오디오 선택</span>
+                <span id="fileMeta" class="file-drop-meta">MP4, MOV, WEBM, MP3, M4A</span>
+              </label>
+              <div class="source-actions">
+                <button id="generateImportSubtitles" class="ghost-button" type="button" aria-describedby="generateImportHelp">기존 자막 불러오기</button>
+                <a class="ghost-button" href="#connectionSettings">API 연결 설정</a>
+                <p id="generateImportHelp" class="form-help">SRT, VTT, JSON은 API 연결 없이 편집할 수 있습니다.</p>
+              </div>
+            </div>
             <form id="settingsForm" class="settings-form">
               <fieldset class="subtitle-settings">
                 <legend>자막 언어</legend>
@@ -107,7 +112,7 @@
                 </div>
                 <p class="form-help">번역을 끄면 원문 자막만 생성합니다.</p>
               </fieldset>
-              <section class="generation-actions-card panel-card" aria-label="생성 준비 및 실행">
+              <section id="generationActions" class="generation-actions-card panel-card" aria-label="생성 준비 및 실행" tabindex="-1">
                 <section class="generate-preflight" aria-label="자막 생성 준비 상태">
                   <p class="generate-preflight-heading">생성 전 확인</p>
                   <dl class="generate-preflight-items">
@@ -125,7 +130,7 @@
                   <button id="cancelButton" class="ghost-button" type="button" form="settingsForm" disabled><span class="es-icon es-icon--stop" aria-hidden="true"></span>중단</button>
                 </div>
               </section>
-              <fieldset class="connection-card">
+              <fieldset id="connectionSettings" class="connection-card" tabindex="-1">
                 <legend>API 연결 방식</legend>
                 <div class="segmented-control" role="radiogroup" aria-label="API 연결 방식">
                   <label>
@@ -147,6 +152,7 @@
                   Worker 프록시 URL
                   <input id="proxyUrl" type="url" placeholder="https://your-worker.workers.dev" />
                 </label>
+                <a class="ghost-button generation-actions-link" href="#generationActions">생성 준비 확인</a>
 
                 <details class="connection-guide">
                   <summary>연결 방법과 준비사항</summary>
@@ -397,8 +403,6 @@
                 <li><strong>03 · 생성 및 검수</strong><span>음성 인식 결과를 편집에서 확인하고 자막 파일로 내보냅니다.</span></li>
               </ol>
               <p class="form-help">입력한 영상 원본은 브라우저 안에서 처리합니다. 음성 인식과 번역에는 별도 API 이용 요금이 발생할 수 있습니다.</p>
-              <p class="form-help">이미 자막 파일이 있다면 API 연결 없이 편집하고 내보낼 수 있습니다.</p>
-              <button id="generateImportSubtitles" class="ghost-button" type="button">기존 자막 불러오기</button>
             </aside>
           </div>
         </section>
