@@ -91,6 +91,13 @@ test('local preparation keeps the chosen file and starts on-device once the mode
     assert.equal(calls.find(call => call.method === 'startFileDraft').params.mode, 'local');
     assert.equal(calls.find(call => call.method === 'startFileDraft').params.settings.translationEngine, 'none');
     assert.equal(calls.some(call => ['registerPersonalKey', 'checkPersonalFileKey', 'resume'].includes(call.method)), false);
+    await page.evaluate(async () => {
+      const app = await import('/app.js');
+      await app.nativeCall('status');
+      window.nativeEvent({ type: 'status' });
+    });
+    await page.locator('#fileDraftHeading').getByText('선택한 영상.mp4').waitFor();
+    assert.equal(await page.locator('#draftLocal').isChecked(), true);
   });
 });
 
@@ -120,6 +127,29 @@ test('key registration and cancellation retain the draft until explicit personal
     assert.equal(started.mode, 'personal');
     assert.equal(started.settings.targetLanguage, 'ja');
     assert.equal(started.settings.translationEngine, 'personal');
+  });
+});
+
+test('recreating the WebView with DOM storage disabled restores both choices and the chosen language', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('DOM storage disabled', 'SecurityError'); } });
+    });
+    await page.reload();
+    await page.locator('#navVideo').click();
+    await page.locator('#pickVideo').click();
+    await page.locator('#draftLocal').check();
+    await page.locator('#draftTranslation').selectOption('personal');
+    await page.locator('#draftTarget').selectOption('ja');
+    await page.evaluate(async () => {
+      const app = await import('/app.js');
+      await app.nativeCall('status');
+    });
+    await page.reload();
+    await page.locator('#fileDraftHeading').getByText('선택한 영상.mp4').waitFor();
+    assert.equal(await page.locator('#draftLocal').isChecked(), true);
+    assert.equal(await page.locator('#draftTranslation').inputValue(), 'personal');
+    assert.equal(await page.locator('#draftTarget').inputValue(), 'ja');
   });
 });
 

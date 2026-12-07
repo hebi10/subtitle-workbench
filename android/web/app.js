@@ -56,7 +56,6 @@ let changingConnection = false;
 let connectionError = '';
 const busyNodes = new WeakSet();
 const jobActionsInFlight = new Set();
-const FILE_CHOICES_KEY = 'subtitle-file-draft-choices';
 let fileDraft = null;
 let draftOptions = null;
 let draftRevision = 0;
@@ -1400,17 +1399,12 @@ function showSubscriptionStatus(data) {
   else status.textContent = '현재 구매 가능한 광고 제거 구독이 없습니다.';
 }
 
-function restoreDraftChoices(id) {
-  try {
-    const choices = JSON.parse(localStorage.getItem(FILE_CHOICES_KEY) || 'null');
-    return choices?.id === id ? choices : null;
-  } catch { return null; }
-}
 function rememberDraftChoices() {
-  try {
-    if (fileDraft) localStorage.setItem(FILE_CHOICES_KEY, JSON.stringify({ id: fileDraft.id, ...draftOptions }));
-    else localStorage.removeItem(FILE_CHOICES_KEY);
-  } catch {}
+  if (!fileDraft) return;
+  const draftId = fileDraft.id;
+  void nativeCall('saveFileDraftChoices', { draftId, choices: draftOptions }).catch(error => {
+    if (fileDraft?.id === draftId) message(error.message || '현재 영상의 선택을 저장하지 못했습니다.', true);
+  });
 }
 function assignFileDraft(next, keepChoices = false) {
   if (!next?.id) {
@@ -1420,14 +1414,15 @@ function assignFileDraft(next, keepChoices = false) {
     return;
   }
   if (fileDraft?.id !== next.id) {
-    const previous = restoreDraftChoices(next.id) || (keepChoices ? draftOptions : null);
+    const previous = next.choices || (keepChoices ? draftOptions : null);
     const mode = previous?.mode ?? fileGeneration.mode;
+    const source = previous?.source ?? savedSettings.sourceLanguage;
+    const target = previous?.target ?? savedSettings.targetLanguage;
     draftOptions = {
       mode: ['local', 'personal'].includes(mode) ? mode : '',
       translation: previous?.translation === 'personal' || (localTranslationTrial && previous?.translation === 'local') ? previous.translation : 'none',
-      source: Object.prototype.hasOwnProperty.call(languageNames, previous?.source) ? previous.source : savedSettings.sourceLanguage,
-      target: previous?.target && previous.target !== 'auto' && Object.prototype.hasOwnProperty.call(languageNames, previous.target)
-        ? previous.target : savedSettings.targetLanguage,
+      source: Object.prototype.hasOwnProperty.call(languageNames, source) ? source : 'auto',
+      target: target !== 'auto' && Object.prototype.hasOwnProperty.call(languageNames, target) ? target : 'ko',
     };
     if (!keepChoices) fileKeyFailed = false;
   }
@@ -1620,10 +1615,9 @@ async function submitFileDraft() {
     const navigation = navigationRevision;
     const result = await nativeCall('startFileDraft', { draftId: startedId, mode: draftOptions.mode, settings: draftSettings() });
     if (!result?.local && !result?.job?.id) return;
-    if (fileDraft?.id === startedId) {
+    if (result.job?.id && fileDraft?.id === startedId) {
       draftRevision += 1;
       assignFileDraft(null);
-      rememberDraftChoices();
     }
     if (result.job?.id && navigation === navigationRevision) {
       await refresh();

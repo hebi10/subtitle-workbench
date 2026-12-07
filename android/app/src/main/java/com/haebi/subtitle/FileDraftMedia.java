@@ -17,13 +17,16 @@ import android.provider.MediaStore;
 import androidx.core.content.FileProvider;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.IntConsumer;
@@ -33,7 +36,9 @@ final class FileDraftMedia {
     private static final Set<String> LOCAL_ADMISSIONS = new HashSet<>();
     static final String UNREADABLE = "이 영상의 읽기 권한이 없습니다. ‘파일에서 찾기’에서 같은 영상을 다시 선택해 주세요.";
     static final String INVALID_SHARE = "공유에서 동영상 파일을 읽지 못했습니다. 갤러리나 ‘파일에서 찾기’에서 영상 한 개를 선택해 주세요.";
-    private static final String PREF = "file_draft", KEY = "selection", STARTED = "job_for_selection", PATH = "draft-media";
+    private static final String PREF = "file_draft", KEY = "selection", STARTED = "job_for_selection",
+            CHOICES = "choices_for_selection", PATH = "draft-media";
+    private static final List<String> LANGUAGES = Arrays.asList("ko", "en", "ja", "zh", "es", "fr", "de");
     private static final long MAX_COPY_BYTES = 2L * 1024 * 1024 * 1024;
     private static final long SPACE_RESERVE = 128L * 1024 * 1024;
     private static final long ORPHAN_AGE_MS = 48L * 60 * 60 * 1000;
@@ -57,14 +62,46 @@ final class FileDraftMedia {
     }
 
     Object bridge() throws Exception {
-        FileDraft draft = current();
-        return draft == null ? JSONObject.NULL : draft.bridge(readable(draft));
+        FileDraft draft;
+        JSONObject choices = null;
+        synchronized (ADMISSION_LOCK) {
+            draft = current();
+            if (draft == null) return JSONObject.NULL;
+            try {
+                JSONObject stored = new JSONObject(preferences.getString(CHOICES, "{}"));
+                if (draft.id.equals(stored.optString("draftId"))) choices = stored.optJSONObject("choices");
+            } catch (JSONException ignored) { /* Keep the selected video when the saved choices are unreadable. */ }
+        }
+        return draft.bridge(readable(draft)).put("choices", choices);
+    }
+
+    boolean saveChoices(String id, JSONObject choices, boolean allowLocalTranslation) throws Exception {
+        synchronized (ADMISSION_LOCK) {
+            FileDraft draft = current();
+            if (draft == null || !draft.id.equals(id)) return false;
+            String mode = choices.optString("mode", "?");
+            String translation = choices.optString("translation");
+            String source = choices.optString("source");
+            String target = choices.optString("target");
+            if (!(mode.isEmpty() || "local".equals(mode) || "personal".equals(mode))
+                    || !("none".equals(translation) || "personal".equals(translation)
+                    || (allowLocalTranslation && "local".equals(translation)))
+                    || !("auto".equals(source) || LANGUAGES.contains(source)) || !LANGUAGES.contains(target))
+                throw new IllegalArgumentException("음성 인식과 번역 선택을 확인해 주세요.");
+            JSONObject allowed = new JSONObject().put("mode", mode).put("translation", translation)
+                    .put("source", source).put("target", target);
+            String stored = new JSONObject().put("draftId", id).put("choices", allowed).toString();
+            if (!preferences.edit().putString(CHOICES, stored).commit())
+                throw new IllegalArgumentException("음성 인식과 번역 선택을 저장하지 못했습니다.");
+            return true;
+        }
     }
 
     void clear(String id) {
         synchronized (ADMISSION_LOCK) {
             FileDraft current = current();
-            if (current != null && current.id.equals(id) && !preferences.edit().remove(KEY).remove(STARTED).commit())
+            if (current != null && current.id.equals(id)
+                    && !preferences.edit().remove(KEY).remove(STARTED).remove(CHOICES).commit())
                 throw new IllegalArgumentException("현재 영상 선택을 저장하지 못했습니다.");
         }
     }
@@ -94,7 +131,7 @@ final class FileDraftMedia {
     private FileDraft save(FileDraft draft) throws Exception {
         FileDraft current = current();
         SharedPreferences.Editor edit = preferences.edit().putString(KEY, draft.storage().toString());
-        if (current == null || !current.id.equals(draft.id)) edit.remove(STARTED);
+        if (current == null || !current.id.equals(draft.id)) edit.remove(STARTED).remove(CHOICES);
         if (!edit.commit())
             throw new IllegalArgumentException("선택한 영상 정보를 저장하지 못했습니다.");
         return draft;
@@ -233,19 +270,27 @@ final class FileDraftMedia {
         }
     }
 
-    void collectExpiredCopies(JSONArray jobs) {
-        Set<String> used = new HashSet<>();
-        FileDraft draft = current();
-        if (draft != null) rememberCopy(used, draft.uri);
-        for (int index = 0; index < jobs.length(); index++) {
-            JSONObject job = jobs.optJSONObject(index);
-            if (job != null) rememberCopy(used, job.optString("uri"));
+    void collectExpiredCopies(JobStore store) {
+        synchronized (ADMISSION_LOCK) {
+            Set<String> activeLocal;
+            synchronized (LOCAL_ADMISSIONS) { activeLocal = new HashSet<>(LOCAL_ADMISSIONS); }
+            Set<String> used = new HashSet<>();
+            FileDraft draft = current();
+            if (draft != null) rememberCopy(used, draft.uri);
+            JSONArray jobs = store.list();
+            for (int index = 0; index < jobs.length(); index++) {
+                JSONObject job = jobs.optJSONObject(index);
+                if (job != null) rememberCopy(used, job.optString("uri"));
+            }
+            File[] files = directory().listFiles();
+            if (files == null) return;
+            long oldest = System.currentTimeMillis() - ORPHAN_AGE_MS;
+            for (File file : files) {
+                String name = file.getName();
+                if (file.isFile() && file.lastModified() < oldest && !used.contains(name)
+                        && activeLocal.stream().noneMatch(id -> name.startsWith(id + "-"))) file.delete();
+            }
         }
-        File[] files = directory().listFiles();
-        if (files == null) return;
-        long oldest = System.currentTimeMillis() - ORPHAN_AGE_MS;
-        for (File file : files) if (file.isFile() && file.lastModified() < oldest && !used.contains(file.getName()))
-            file.delete();
     }
 
     private void rememberCopy(Set<String> used, String value) {

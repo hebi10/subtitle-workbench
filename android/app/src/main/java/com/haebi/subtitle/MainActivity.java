@@ -130,7 +130,7 @@ public final class MainActivity extends Activity {
                     io.execute(() -> dispatch(data));
                 });
         web.loadUrl(ORIGIN + "/assets/web/index.html");
-        io.execute(() -> { try { draftMedia.collectExpiredCopies(store.list()); } catch (RuntimeException ignored) { } });
+        io.execute(() -> { try { draftMedia.collectExpiredCopies(store); } catch (RuntimeException ignored) { } });
         launchShareHandled = state != null && state.getBoolean(SHARE_HANDLED);
         if (!launchShareHandled) receiveFileShare(getIntent());
         if (Build.VERSION.SDK_INT >= 33) {
@@ -328,6 +328,10 @@ public final class MainActivity extends Activity {
                     checkLocalTranslation(id, trialSettings(params.getJSONObject("settings"))); return;
                 case "prepareLocalTranslation":
                     prepareLocalTranslation(id, trialSettings(params.getJSONObject("settings"))); return;
+                case "saveFileDraftChoices":
+                    result = draftMedia.saveChoices(params.getString("draftId"), params.getJSONObject("choices"),
+                            localTranslationTrial());
+                    break;
                 case "startFileDraft":
                     startFileDraft(id, params); return;
                 case "pickVideo":

@@ -72,6 +72,10 @@
             if (!job?.uri) throw new Error('같은 영상을 다시 선택해 주세요.');
             result = setFileDraft({ id: 'draft-' + state.calls.length, name: job.name, durationMs: job.durationMs, needsReselect: false });
             break;
+          case 'saveFileDraftChoices':
+            result = state.fileDraft?.id === params.draftId;
+            if (result) setFileDraft({ ...state.fileDraft, choices: { ...params.choices } });
+            break;
           case 'pickVideoFolder':
             state.videoFolder = { folderName: '촬영 영상', items: [{ id: 'folder-1', name: '촬영 영상.mp4', modifiedAt: 1 }] };
             result = state.videoFolder;
@@ -102,8 +106,8 @@
             if (!state.fileDraft || state.fileDraft.id !== params.draftId || state.fileDraft.needsReselect) throw new Error('같은 영상을 다시 선택해 주세요.');
             if ((params.mode === 'personal' || params.settings.translationEngine === 'personal') && !state.hasPersonalKey) throw new Error('API 키를 등록해 주세요.');
             const draft = state.fileDraft;
-            setFileDraft(null);
             if (params.mode === 'local') { result = { local: true }; break; }
+            setFileDraft(null);
             const started = { ...partial, id: 'file-job-' + state.calls.length, name: draft.name, durationMs: draft.durationMs, status: 'queued', stage: 'extracting', completedChunks: 0, totalChunks: 1, settings: { ...params.settings, _cloudMode: 'personal' }, progress: null };
             state.jobs.push(started);
             state.cues[started.id] = [];
