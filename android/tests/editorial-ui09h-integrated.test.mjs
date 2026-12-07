@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { seedPreparedJob } from './prepared-job-fixture.mjs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -33,7 +34,7 @@ function serve(native) {
     const allowed = native ? Boolean(path) : /^(?:index\.html|styles\.css|favicon\.ico|favicon\.png|apple-touch-icon\.png|assets\/brand\/editorial-mark-white\.png|tests\/browser-workflow\.html|tests\/browser-workflow\.mjs|src\/[a-z0-9-]+\.js|assets\/[a-z0-9._/-]+)$/i.test(path || '');
     if (!allowed || !path || path.includes('..')) { response.writeHead(404).end(); return; }
     const file = resolve(root, path);
-    if (!file.startsWith(root + '/')) { response.writeHead(404).end(); return; }
+    if (!file.startsWith(root + sep)) { response.writeHead(404).end(); return; }
     try {
       const mime = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.ico': 'image/x-icon' }[extname(file)] || 'application/octet-stream';
       response.setHeader('Content-Type', mime + (mime.startsWith('text/') ? '; charset=utf-8' : ''));
@@ -48,7 +49,7 @@ async function useBrowser(native, action) {
   let browser;
   try {
     const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 }, colorScheme: 'light',
       locale: 'ko-KR', acceptDownloads: true, reducedMotion: 'reduce',
@@ -460,7 +461,7 @@ test('SW-DESIGN-01 quick filters and result rows use existing authoritative sele
 test('SW-DESIGN-03 prepared rows keep preflight disclosure, update workload and preserve API-free routes', { skip: !enabled }, async () => {
   await useBrowser(true, async page => {
     await page.locator('#navVideo').click();
-    await page.locator('#pickVideo').click();
+    await seedPreparedJob(page);
     const card = page.locator('#preparedJobs .job').first();
     await card.waitFor({ state: 'visible' });
     const notice = card.locator('.job-ready-note');
@@ -488,7 +489,8 @@ test('SW-DESIGN-03 prepared rows keep preflight disclosure, update workload and 
     assert.ok(await running.getByRole('button', { name: '이어하기', exact: true }).isEnabled());
     await page.locator('#navVideo').click();
     await page.evaluate(() => { window.mockNative.hasKey = false; window.nativeEvent({type: 'status'}); });
-    await page.waitForFunction(() => document.getElementById('pickVideo').disabled);
+    await page.waitForFunction(() => document.getElementById('cloudLiveEntryStatus').textContent.includes('연결 필요'));
+    assert.equal(await page.locator('#pickVideo').isEnabled(), true);
     assert.equal(await page.locator('#importSubtitles').isEnabled(), true);
     assert.equal(await page.locator('#openOnDevice').isEnabled(), true);
     assert.equal(await card.getByRole('button', {name:'생성 시작',exact:true}).isDisabled(), true);

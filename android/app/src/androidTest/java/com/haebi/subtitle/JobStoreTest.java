@@ -60,6 +60,59 @@ public class JobStoreTest {
             assertEquals("old", store.cues(partial).getJSONObject(0).getString("original"));
             assertFalse(store.requiresOriginalIdentity(readyForTranslation));
         }
+        assertOfflineTranscriptRetriesOnlyUnfinishedTranslationAndKeepsCueTiming();
+    }
+
+    private void assertOfflineTranscriptRetriesOnlyUnfinishedTranslationAndKeepsCueTiming() throws Exception {
+        Context context = isolatedDatabaseContext();
+        OfflineModelCatalog.Spec model = OfflineModelCatalog.MODELS[0];
+        JSONArray cues = new JSONArray();
+        for (int i = 0; i < JobStore.BATCH_SIZE + 1; i++) {
+            cues.put(new JSONObject().put("start", i + 0.1).put("end", i + 0.8).put("original", "source " + i));
+        }
+        String id;
+        try (JobStore store = new JobStore(context)) {
+            id = store.importOfflineCues("offline", cues, "content://test/unavailable", model, 420_001,
+                    new JSONObject().put("translationEngine", "personal").put("targetLanguage", "en"));
+            JSONObject job = store.get(id);
+            assertEquals("queued", job.getString("status"));
+            assertEquals(1, job.getInt("totalChunks"));
+            assertEquals(2, store.batchCount(id, 0));
+            assertFalse(store.requiresOriginalIdentity(id));
+            assertEquals(model.language, job.getJSONObject("settings").getString("sourceLanguage"));
+            assertEquals(JobStore.BATCH_SIZE + 1, store.cues(id).length());
+
+            JSONArray translated = JobStore.slice(new JSONArray(cues.toString()), 0, JobStore.BATCH_SIZE);
+            for (int i = 0; i < translated.length(); i++) translated.getJSONObject(i).put("translated", "translated " + i);
+            store.saveTranslation(id, 0, 0, translated);
+            store.setStatus(id, "error", "translation failed");
+        }
+        try (JobStore store = new JobStore(context)) {
+            assertTrue(store.hasTranslation(id, 0, 0));
+            assertFalse(store.hasTranslation(id, 0, 1));
+            assertFalse(store.requiresOriginalIdentity(id));
+            JSONArray recovered = store.cues(id);
+            assertEquals("translated 0", recovered.getJSONObject(0).getString("translated"));
+            JSONObject unfinished = recovered.getJSONObject(JobStore.BATCH_SIZE);
+            assertEquals("source 30", unfinished.getString("original"));
+            assertEquals(30.1, unfinished.getDouble("start"), 0.001);
+            assertEquals(30.8, unfinished.getDouble("end"), 0.001);
+            assertFalse(unfinished.has("translated"));
+        }
+    }
+
+    private void assertPreparedCloudAudioNeedsAKeyButSavedAudioMayContinueWithDeviceTranslation() throws Exception {
+        try (JobStore store = new JobStore(isolatedDatabaseContext())) {
+            JSONObject settings = new JSONObject().put("sourceLanguage", "ko").put("targetLanguage", "en")
+                    .put("translationEngine", "local");
+            String id = store.createPrepared("content://test/cloud-with-local-tail", "cloud audio", 60_000L, settings);
+            assertTrue(store.get(id).getBoolean("requiresCloud"));
+            store.verifyOriginalIdentity(id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            JSONArray cues = new JSONArray("[{\"start\":0,\"end\":1,\"original\":\"hello\"}]");
+            store.saveTranscription(id, 0, new JSONObject(), cues, 1);
+            assertFalse(store.get(id).getBoolean("requiresCloud"));
+            assertEquals("hello", store.cues(id).getJSONObject(0).getString("original"));
+        }
     }
 
     @Test public void pipeCannotEstablishIdentityForSeparatelyOpenedMediaExtraction() throws Exception {
@@ -96,6 +149,7 @@ public class JobStoreTest {
             assertThrows(IllegalStateException.class, () -> store.updateTranslationModel(id, "gpt-6-luna"));
             assertEquals(100, store.get(id).getJSONObject("progress").getInt("percent"));
         }
+        assertPreparedCloudAudioNeedsAKeyButSavedAudioMayContinueWithDeviceTranslation();
     }
 
     @Test public void deletingCompletedJobPreservesOtherJobsAndRejectsUnfinishedWork() throws Exception {

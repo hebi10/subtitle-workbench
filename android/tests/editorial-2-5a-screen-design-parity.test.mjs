@@ -46,10 +46,9 @@ test('5-A design comparison preserves original screen and format contracts', asy
   assert.match(android, /VTT 저장/);
   assert.match(android, /JSON 저장/);
   assert.ok(css.includes('word-break: keep-all;'));
-  assert.ok(css.includes('#videoView .file-source #openConnection'));
 });
 
-test('5-A live UI: Android Korean file and connection actions keep whole-word wrapping', { skip: !enabled }, async () => {
+test('5-A live UI: Android Korean video and file actions keep whole-word wrapping', { skip: !enabled }, async () => {
   const server = createServer(async (request, response) => {
     const path = routes[new URL(request.url, 'http://localhost').pathname];
     if (!path) { response.writeHead(404).end(); return; }
@@ -66,7 +65,7 @@ test('5-A live UI: Android Korean file and connection actions keep whole-word wr
   let browser;
   try {
     const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR' });
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
@@ -83,7 +82,7 @@ test('5-A live UI: Android Korean file and connection actions keep whole-word wr
         await page.setViewportSize({ width, height: 844 });
         await page.emulateMedia({ colorScheme: theme });
         const actual = await page.evaluate(() => {
-          const pick = ['pickVideo', 'importSubtitles', 'connectionHeading', 'openConnection']
+          const pick = ['pickVideo', 'pickSourceFile', 'importSubtitles']
             .map(id => {
               const node = document.getElementById(id);
               const style = getComputedStyle(node);

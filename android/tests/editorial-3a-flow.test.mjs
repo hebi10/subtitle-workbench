@@ -40,7 +40,7 @@ before(async () => {
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   baseUrl = 'http://127.0.0.1:' + server.address().port;
   const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
 });
 
 after(async () => {
@@ -83,22 +83,18 @@ function checkViewport(page, label) {
   });
 }
 
-test('3-A input sources group the connection with the file path, without changing actions', { skip: !enabled }, async () => {
+test('3-A keeps video in the first fold and microphone available on demand', { skip: !enabled }, async () => {
   await withApp(390, 'light', async (page) => {
     await page.locator('#navVideo').click();
-    assert.equal(await page.locator('#fileSourceHeading').innerText(), '파일에서 자막 만들기');
-    assert.equal(await page.locator('#microphoneHeading').innerText(), '마이크 자막');
-    assert.equal(await page.locator('#videoView .file-source #connectionCard').count(), 1);
-    assert.equal(await page.locator('#videoView .file-source #preparedJobs').count(), 1);
-    assert.equal(await page.locator('#videoView .microphone-source .local-caption-entry').count(), 2);
-    assert.equal(await page.locator('#videoView .file-source').evaluate(
-      (node) => node.compareDocumentPosition(document.getElementById('microphoneHeading')) & Node.DOCUMENT_POSITION_FOLLOWING), 4);
+    assert.equal(await page.locator('#videoHeading').innerText(), '동영상으로 자막 만들기');
     const nav = await checkViewport(page, 'video');
     const pick = await page.locator('#pickVideo').boundingBox();
     assert.ok(pick && pick.y + pick.height <= nav.navTop, 'file selection stays in first fold');
-    assert.equal(await page.getByRole('button', { name: '자막 불러오기', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: '기존 자막 불러오기', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: '온디바이스 마이크 자막', exact: true }).count(), 0);
+    await page.locator('#microphoneOptions > summary').click();
     assert.equal(await page.getByRole('button', { name: '온디바이스 마이크 자막', exact: true }).count(), 1);
-    await page.getByRole('button', { name: '방식 변경', exact: true }).click();
+    await page.locator('#navSettings').click();
     assert.equal(await page.locator('#settingsView').isVisible(), true);
     assert.equal(await page.locator('#fileGenerationPersonal').isChecked(), true);
   });

@@ -19,6 +19,13 @@
     set: (value) => { fileGeneration = value; },
   });
   window.mockNative = state;
+  state.fileDraft = JSON.parse(sessionStorage.getItem('mockNative.fileDraft') || 'null');
+  const setFileDraft = draft => {
+    state.fileDraft = draft;
+    if (draft) sessionStorage.setItem('mockNative.fileDraft', JSON.stringify(draft));
+    else sessionStorage.removeItem('mockNative.fileDraft');
+    return { fileDraft: draft };
+  };
   state.settings = JSON.parse(sessionStorage.getItem('mockNative.settings') || 'null') || { sourceLanguage: 'auto', targetLanguage: 'ko', translate: true, translationModel: 'gpt-6-luna', sttModel: 'whisper-1' };
   window.Native = { postMessage(raw) {
     const { id, method, params } = JSON.parse(raw);
@@ -32,7 +39,7 @@
           case 'getSubscriptionOptions': result = state.subscriptionOptions ?? { available: false, purchaseEnabled: false, entitlementVerified: false, plans: [] }; break;
           case 'setAdScreen': if (params.screen !== 'editor') state.inlinePreviewJob = null; result = true; break;
           case 'openAdPrivacyOptions': result = true; break;
-          case 'status': result = { jobs: state.jobs, hasKey: state.hasKey, hasPersonalKey: state.hasPersonalKey, cloudMode: state.cloudMode, reviewRelay: state.reviewRelay, keyCheck: state.keyCheck, settings: state.settings, fileGeneration: state.fileGeneration, maxDurationMs: 10800000 }; break;
+          case 'status': result = { jobs: state.jobs, hasKey: state.hasKey, hasPersonalKey: state.hasPersonalKey, cloudMode: state.cloudMode, reviewRelay: state.reviewRelay, keyCheck: state.keyCheck, settings: state.settings, fileGeneration: state.fileGeneration, fileDraft: state.fileDraft, localTranslationTrial: state.localTranslationTrial, maxDurationMs: 10800000 }; break;
           case 'getSettings': result = state.settings; break;
           case 'setFileGenerationMode':
             state.fileGeneration = { ...state.fileGeneration, mode: params.mode };
@@ -55,6 +62,54 @@
           case 'checkConnection': if (state.failConnection) throw new Error('테스트 모델에 접근할 수 없습니다. 모델 이름을 확인해 주세요.'); result = state.keyCheck = { checkedAt: Date.now(), cloudMode: state.cloudMode, ...(state.cloudMode === 'relay' ? { relayOrigin: state.reviewRelay.url } : {}), transcriptionModel: params.settings.sttModel || 'whisper-1', translationModel: params.settings.translationModel, message: '키 인증과 모델 접근 확인' }; break;
           case 'openApiKeyPage': break;
           case 'openPrivacyPolicy': break;
+          case 'pickFileDraft': {
+            if (state.failNextPick) { const reason = state.failNextPick; state.failNextPick = false; throw new Error(typeof reason === 'string' ? reason : '테스트 영상 선택 실패'); }
+            if (state.cancelNextPick) { state.cancelNextPick = false; result = { fileDraft: null }; break; }
+            result = setFileDraft({ id: 'draft-' + state.calls.length, name: '선택한 영상.mp4', durationMs: 30000, needsReselect: false });
+            break;
+          }
+          case 'selectRecentFileDraft':
+            if (!job?.uri) throw new Error('같은 영상을 다시 선택해 주세요.');
+            result = setFileDraft({ id: 'draft-' + state.calls.length, name: job.name, durationMs: job.durationMs, needsReselect: false });
+            break;
+          case 'pickVideoFolder':
+            state.videoFolder = { folderName: '촬영 영상', items: [{ id: 'folder-1', name: '촬영 영상.mp4', modifiedAt: 1 }] };
+            result = state.videoFolder;
+            break;
+          case 'searchVideoFolder':
+            result = { folderName: state.videoFolder?.folderName || '', items: (state.videoFolder?.items || []).filter(item => item.name.includes(params.query)) };
+            break;
+          case 'selectFolderFileDraft': {
+            const item = state.videoFolder?.items.find(item => item.id === params.id);
+            if (!item) throw new Error('영상 파일을 다시 선택해 주세요.');
+            result = setFileDraft({ id: 'draft-' + state.calls.length, name: item.name, durationMs: 5000, needsReselect: false });
+            break;
+          }
+          case 'registerPersonalKey':
+          case 'checkPersonalFileKey':
+            if (state.cancelNextKey) { state.cancelNextKey = false; result = null; break; }
+            state.hasPersonalKey = true; state.cloudMode = 'personal';
+            if (state.failConnection) throw new Error('API 연결을 확인하지 못했습니다.');
+            result = state.keyCheck = { checkedAt: Date.now(), cloudMode: 'personal' };
+            break;
+          case 'checkLocalTranslation':
+            result = Boolean(state.localTranslationReady);
+            break;
+          case 'prepareLocalTranslation':
+            state.localTranslationReady = result = true;
+            break;
+          case 'startFileDraft': {
+            if (!state.fileDraft || state.fileDraft.id !== params.draftId || state.fileDraft.needsReselect) throw new Error('같은 영상을 다시 선택해 주세요.');
+            if ((params.mode === 'personal' || params.settings.translationEngine === 'personal') && !state.hasPersonalKey) throw new Error('API 키를 등록해 주세요.');
+            const draft = state.fileDraft;
+            setFileDraft(null);
+            if (params.mode === 'local') { result = { local: true }; break; }
+            const started = { ...partial, id: 'file-job-' + state.calls.length, name: draft.name, durationMs: draft.durationMs, status: 'queued', stage: 'extracting', completedChunks: 0, totalChunks: 1, settings: { ...params.settings, _cloudMode: 'personal' }, progress: null };
+            state.jobs.push(started);
+            state.cues[started.id] = [];
+            result = { job: started, cues: [] };
+            break;
+          }
           case 'pickVideo': {
             if (params.cloudMode && params.cloudMode !== state.cloudMode) throw new Error('선택한 연결을 활성화해 주세요.');
             const replacement = params.replaceJobId ? state.jobs.find((item) => item.id === params.replaceJobId) : null;

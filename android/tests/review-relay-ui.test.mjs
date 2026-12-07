@@ -98,7 +98,12 @@ regression('relay selection sends explicit bridge parameters and never receives 
     await page.screenshot({ path: join(artifacts, `relay-settings-${width}.png`), fullPage: true });
   }
   await page.locator('#navVideo').click();
-  assert.doesNotMatch(await page.locator('#cloudTransmissionNotice').innerText(), /relay\.subtitle\.com/);
+  await page.locator('#pickVideo').click();
+  await page.locator('#fileDraft').waitFor();
+  await page.locator('#draftPersonal').check();
+  assert.match(await page.locator('#draftTransfer').innerText(), /OpenAI/);
+  assert.doesNotMatch(await page.locator('#draftTransfer').innerText(), /relay\.subtitle\.com/);
+  await page.locator('#microphoneOptions > summary').click();
   assert.match(await page.locator('#cloudLiveNotice').innerText(), /공유.*한도/);
   await openConnection(page);
   await page.locator('#pickRelayVideo').click();
@@ -204,7 +209,7 @@ test('review relay UI exposes a distinct secret input and common disclosure with
   const html = await readFile(join(root, 'android/web/index.html'), 'utf8');
   assert.match(html, /id="cloudMode"/);
   assert.match(html, /id="reviewRelayCode" type="password" autocomplete="off"/);
-  assert.match(html, /id="cloudTransmissionNotice"/);
+  assert.match(html, /id="draftTransfer"/);
   assert.match(html, /id="pickRelayVideo"/);
   assert.match(html, /id="cloudLiveNotice"/);
   assert.doesNotMatch(html, /mock-bridge/);

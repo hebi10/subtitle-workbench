@@ -160,17 +160,37 @@ public final class JobService extends Service {
     private void process(JSONObject job, OpenAiClient.Cancellation token) throws Exception {
         String id = job.getString("id");
         JSONObject settings = job.getJSONObject("settings");
-        CloudAccess access = new CloudAccessStore(this).current();
-        CloudJobDestination.requireMatch(settings, access);
-        OpenAiClient api = new OpenAiClient(access, token, (attempt, maximum) -> {
-            JSONObject snapshot = store.get(id);
-            int chunk = snapshot.optJSONObject("progress").optInt("currentChunk") - 1;
-            progress(id, "waiting", chunk, null, "연결과 API 응답 대기 중 · 재시도 " + attempt + "/" + maximum);
-        });
+        OpenAiClient api = null;
+        if (job.getBoolean("requiresCloud")) {
+            CloudAccess access = new CloudAccessStore(this).current();
+            CloudJobDestination.requireMatch(settings, access);
+            api = new OpenAiClient(access, token, (attempt, maximum) -> {
+                JSONObject snapshot = store.get(id);
+                int chunk = snapshot.optJSONObject("progress").optInt("currentChunk") - 1;
+                progress(id, "waiting", chunk, null, "연결과 API 응답 대기 중 · 재시도 " + attempt + "/" + maximum);
+            });
+        }
+        try (LocalTranslation local = AppSettings.LOCAL.equals(AppSettings.translationEngine(settings))
+                ? LocalTranslation.open(settings, token) : null) {
+            if (AppSettings.LOCAL.equals(AppSettings.transcriptionEngine(settings))) {
+                // Offline audio was already transcribed before this job was queued. Its URI
+                // is only for preview and never opened by this text-only continuation.
+                if (!store.isChunkComplete(id, 0)) finishChunk(id, 0, 1, settings, token, api, local);
+            } else {
+                processCloudTranscription(job, settings, token, api, local);
+            }
+        }
+    }
+
+    private void processCloudTranscription(JSONObject job, JSONObject settings, OpenAiClient.Cancellation token,
+            OpenAiClient api, LocalTranslation local) throws Exception {
+        String id = job.getString("id");
         MediaChunks media = new MediaChunks(this);
         Uri source = Uri.parse(job.getString("uri"));
         SourceFingerprint fingerprint = null;
-        if (store.requiresOriginalIdentity(id)) {
+        // A device-only translation tail uses checkpointed text even if the cloud
+        // transcription's original is now unavailable.
+        if (api != null && store.requiresOriginalIdentity(id)) {
             progress(id, "running", -1, null, "원본 파일을 확인하는 중 · 파일 크기에 따라 시간이 걸릴 수 있습니다.");
             holdWakeLock(SOURCE_VERIFICATION_WAKE_LOCK_MS);
             try {
@@ -211,7 +231,7 @@ public final class JobService extends Service {
                         fingerprint.requireSameDescriptor(this, source, token::isCancelled);
                         token.check();
                         holdWakeLock(10 * 60 * 1000L);
-                        progress(id, "transcribing", chunk.index, null, "음성 인식 API 응답 대기 · " + (chunk.index + 1) + "/" + total);
+                        progress(id, "transcribing", chunk.index, null, "음성을 받아쓰는 중 · " + (chunk.index + 1) + "/" + total);
                         JSONObject raw = api.transcribe(file, settings);
                         JSONArray cues = Transcript.normalize(raw, chunk.extractStartMs, chunk.startMs, chunk.endMs, chunk.extractEndMs);
                         if (sttModel.equals("gpt-transcribe") && raw.optJSONArray("words") == null && raw.optJSONArray("segments") == null) {
@@ -231,24 +251,32 @@ public final class JobService extends Service {
                         if (file.exists()) file.delete();
                     }
                 }
-                token.check();
-                JSONArray cues = store.transcriptionCues(id, chunk.index);
-                int batches = store.batchCount(id, chunk.index);
-                for (int batch = 0; batch < batches; batch++) {
-                    token.check();
-                    if (store.hasTranslation(id, chunk.index, batch)) continue;
-                    holdWakeLock(10 * 60 * 1000L);
-                    progress(id, "translating", chunk.index, null, "번역 API 응답 대기 · 구간 " + (chunk.index + 1) + "/" + total + " · 묶음 " + (batch + 1) + "/" + batches);
-                    int first = batch * JobStore.BATCH_SIZE;
-                    JSONArray translated = api.translate(JobStore.slice(cues, first, Math.min(cues.length(), first + JobStore.BATCH_SIZE)), settings);
-                    store.saveTranslation(id, chunk.index, batch, translated);
-                    progress(id, "checkpoint", chunk.index, null, "번역 묶음 저장 · 구간 " + (chunk.index + 1) + "/" + total + " · " + (batch + 1) + "/" + batches);
-                }
-                token.check();
-                store.completeChunk(id, chunk.index);
-                progress(id, "checkpoint", chunk.index, null, "구간 저장 " + (chunk.index + 1) + "/" + total);
+                finishChunk(id, chunk.index, total, settings, token, api, local);
             } finally { releaseWakeLock(); }
         }
+    }
+
+    private void finishChunk(String id, int chunk, int total, JSONObject settings, OpenAiClient.Cancellation token,
+            OpenAiClient api, LocalTranslation local) throws Exception {
+        token.check();
+        int batches = store.batchCount(id, chunk);
+        if (batches > 0) {
+            JSONArray cues = store.transcriptionCues(id, chunk);
+            for (int batch = 0; batch < batches; batch++) {
+                token.check();
+                if (store.hasTranslation(id, chunk, batch)) continue;
+                holdWakeLock(10 * 60 * 1000L);
+                progress(id, "translating", chunk, null, "자막을 번역하는 중 · " + (chunk + 1) + "/" + total + " · 묶음 " + (batch + 1) + "/" + batches);
+                int first = batch * JobStore.BATCH_SIZE;
+                JSONArray input = JobStore.slice(cues, first, Math.min(cues.length(), first + JobStore.BATCH_SIZE));
+                JSONArray translated = local == null ? api.translate(input, settings) : local.translate(input, token);
+                store.saveTranslation(id, chunk, batch, translated);
+                progress(id, "checkpoint", chunk, null, "번역 묶음 저장 · " + (chunk + 1) + "/" + total + " · " + (batch + 1) + "/" + batches);
+            }
+        }
+        token.check();
+        store.completeChunk(id, chunk);
+        progress(id, "checkpoint", chunk, null, "구간 저장 " + (chunk + 1) + "/" + total);
     }
 
     private void progress(String id, String stage, int chunk, Integer extractionPercent, String text) {

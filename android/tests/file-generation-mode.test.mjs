@@ -37,7 +37,10 @@ async function withFixture(callback) {
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript({ path: fileURLToPath(projectFile('android/web/mock-bridge.js')) });
     await page.goto('http://127.0.0.1:' + server.address().port + '/');
-    await page.waitForFunction(() => window.mockNative?.calls.some(call => call.method === 'status'));
+    await page.waitForFunction(() => window.mockNative?.calls.some(call => call.method === 'status')).catch(error => {
+      if (errors.length) throw new AggregateError(errors, errors.map(item => item.message).join('\n'));
+      throw error;
+    });
     await callback(page);
     assert.deepEqual(errors, []);
   } finally {
@@ -46,7 +49,7 @@ async function withFixture(callback) {
   }
 }
 
-test('new users prepare a local language once and select a file without a cloud request', { skip: !enabled }, async () => {
+test('first use can open the video picker before choosing any connection or model', { skip: !enabled }, async () => {
   await withFixture(async page => {
     await page.evaluate(() => {
       window.mockNative.jobs = [];
@@ -55,33 +58,72 @@ test('new users prepare a local language once and select a file without a cloud 
       window.nativeEvent({ type: 'status' });
     });
     await page.locator('#navVideo').click();
-    await page.locator('#openConnection').getByText('생성 방식 선택').waitFor();
-    await page.locator('#openConnection').click();
-    const summary = await page.locator('#fileGenerationSummary').boundingBox();
-    assert.ok(summary && summary.width >= 100, 'settings status must have room for a full label');
-    await page.locator('#fileGenerationLocal').check();
-    await page.locator('#fileGenerationModel').getByText('모델 다운로드').waitFor();
-    await page.reload();
-    await page.locator('#navSettings').click();
-    await page.waitForFunction(() => document.getElementById('fileGenerationLocal').checked);
-    await page.locator('#fileGenerationModel').getByText('모델 다운로드').waitFor();
-    await page.locator('#fileGenerationModel').click();
-    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openLocalModelManager'));
-    await page.evaluate(() => {
-      window.mockNative.fileGeneration.model.installed = true;
-      window.nativeEvent({ type: 'status' });
-    });
-    await page.locator('#navVideo').click();
-    await page.waitForFunction(() => !document.getElementById('pickVideo').disabled);
+    assert.equal(await page.locator('#pickVideo').isVisible(), true);
     await page.locator('#pickVideo').click();
-    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'pickLocalVideo'));
-    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => ['pickVideo', 'checkConnection', 'resume'].includes(call.method))), false);
-    assert.match(await page.locator('#fileCapacity').textContent(), /60분/);
-    assert.equal(await page.locator('#importSubtitles').isEnabled(), true);
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'pickFileDraft'));
+    const calls = await page.evaluate(() => window.mockNative.calls);
+    assert.deepEqual(calls.find(call => call.method === 'pickFileDraft').params, { kind: 'video' });
+    assert.equal(calls.some(call => ['pickLocalVideo', 'registerPersonalKey', 'checkConnection', 'startFileDraft', 'resume'].includes(call.method)), false);
   });
 });
 
-test('the main personal action and the explicit test server action keep their destinations separate', { skip: !enabled }, async () => {
+test('local preparation keeps the chosen file and starts on-device once the model is installed', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.evaluate(() => {
+      window.mockNative.jobs = [];
+      window.mockNative.hasPersonalKey = false;
+      window.mockNative.fileGeneration = { mode: 'unset', model: { id: 'ko', language: 'ko', label: '한국어', installed: false } };
+      window.nativeEvent({ type: 'status' });
+    });
+    await page.locator('#navVideo').click();
+    await page.locator('#pickVideo').click();
+    await page.locator('#draftLocal').check();
+    await page.getByRole('button', { name: '언어 모델 준비' }).click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openLocalModelManager'));
+    await page.evaluate(() => {
+      window.mockNative.fileGeneration.model.installed = true;
+      window.nativeEvent({ type: 'fileGenerationChanged' });
+    });
+    await page.locator('#startFileDraft').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'startFileDraft'));
+    const calls = await page.evaluate(() => window.mockNative.calls);
+    assert.equal(calls.filter(call => call.method === 'pickFileDraft').length, 1);
+    assert.equal(calls.find(call => call.method === 'startFileDraft').params.mode, 'local');
+    assert.equal(calls.find(call => call.method === 'startFileDraft').params.settings.translationEngine, 'none');
+    assert.equal(calls.some(call => ['registerPersonalKey', 'checkPersonalFileKey', 'resume'].includes(call.method)), false);
+  });
+});
+
+test('key registration and cancellation retain the draft until explicit personal start', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.evaluate(() => {
+      window.mockNative.jobs = [];
+      window.mockNative.hasPersonalKey = false;
+      window.mockNative.cancelNextKey = true;
+      window.nativeEvent({ type: 'status' });
+    });
+    await page.locator('#navVideo').click();
+    await page.locator('#pickSourceFile').click();
+    await page.locator('#draftPersonal').check();
+    await page.locator('#draftTranslation').selectOption('personal');
+    await page.locator('#draftTarget').selectOption('ja');
+    await page.locator('#draftSetup').click();
+    await page.waitForFunction(() => !document.getElementById('draftSetup').disabled);
+    assert.equal(await page.locator('#draftTarget').inputValue(), 'ja');
+    await page.locator('#draftSetup').click();
+    await page.locator('#startFileDraft').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#fileDraftHeading').textContent(), '선택한 영상.mp4');
+    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => call.method === 'startFileDraft')), false);
+    await page.locator('#startFileDraft').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'startFileDraft'));
+    const started = await page.evaluate(() => window.mockNative.calls.find(call => call.method === 'startFileDraft').params);
+    assert.equal(started.mode, 'personal');
+    assert.equal(started.settings.targetLanguage, 'ja');
+    assert.equal(started.settings.translationEngine, 'personal');
+  });
+});
+
+test('the personal draft and explicit test server action keep their destinations separate', { skip: !enabled }, async () => {
   await withFixture(async page => {
     await page.evaluate(() => {
       window.mockNative.fileGeneration = { mode: 'personal', model: null };
@@ -90,19 +132,11 @@ test('the main personal action and the explicit test server action keep their de
       window.nativeEvent({ type: 'status' });
     });
     await page.locator('#navVideo').click();
-    await page.waitForFunction(() => document.getElementById('pickVideo').disabled);
-    await page.locator('#openConnection').click();
-    await page.locator('#fileGenerationUsePersonal').click();
-    await page.locator('#navVideo').click();
-    await page.waitForFunction(() => !document.getElementById('pickVideo').disabled);
     await page.locator('#pickVideo').click();
-    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'pickVideo'));
-    assert.equal(await page.evaluate(() => window.mockNative.calls.find(call => call.method === 'pickVideo').params.cloudMode), 'personal');
+    await page.locator('#startFileDraft').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#draftTransfer').textContent(), /OpenAI/);
+    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => call.method === 'pickVideo')), false);
 
-    await page.evaluate(() => {
-      window.mockNative.cloudMode = 'relay';
-      window.nativeEvent({ type: 'status' });
-    });
     await page.locator('#navSettings').click();
     await page.locator('#settingsOpenConnection').click();
     await page.locator('#pickRelayVideo').click();
@@ -111,32 +145,52 @@ test('the main personal action and the explicit test server action keep their de
   });
 });
 
-test('installing a model from the first-use shortcut offers an explicit local start', { skip: !enabled }, async () => {
+test('folder lookup selects a named video through the shared draft screen', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.locator('#navVideo').click();
+    await page.locator('#videoFolder > summary').click();
+    await page.locator('#pickVideoFolder').click();
+    await page.locator('#folderQuery').fill('없는 이름');
+    await page.getByText('촬영 영상 · 검색된 영상이 없습니다.').waitFor();
+    await page.locator('#folderQuery').fill('촬영');
+    await page.locator('#folderVideos').getByRole('button', { name: '촬영 영상.mp4' }).click();
+    await page.locator('#fileDraftHeading').getByText('촬영 영상.mp4').waitFor();
+    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => call.method === 'startFileDraft')), false);
+  });
+});
+
+test('a gallery share opens the same preparation without picking again or starting work', { skip: !enabled }, async () => {
   await withFixture(async page => {
     await page.evaluate(() => {
-      window.mockNative.jobs = [];
+      window.mockNative.fileDraft = { id: 'share-1', name: '공유 영상.mp4', durationMs: 9400, requiresCopy: true };
+      window.nativeEvent({ type: 'fileDraftChanged' });
+    });
+    await page.getByRole('heading', { name: '공유 영상.mp4' }).waitFor();
+    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => ['pickFileDraft', 'startFileDraft'].includes(call.method))), false);
+  });
+});
+
+test('a local translation trial prepares languages explicitly and sends no OpenAI request', { skip: !enabled }, async () => {
+  await withFixture(async page => {
+    await page.evaluate(() => {
       window.mockNative.hasPersonalKey = false;
-      window.mockNative.fileGeneration = { mode: 'unset', model: { id: 'ko', label: '한국어', installed: false } };
+      window.mockNative.localTranslationTrial = true;
+      window.mockNative.fileGeneration = { mode: 'local', model: { id: 'vosk-ko', language: 'ko', label: '한국어', installed: true } };
       window.nativeEvent({ type: 'status' });
     });
     await page.locator('#navVideo').click();
-    await page.locator('#guideOffline').click();
-    await page.locator('#openOfflineModel').click();
-    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openLocalModelManager'));
-    await page.evaluate(() => {
-      window.mockNative.fileGeneration.model.installed = true;
-      window.nativeEvent({ type: 'fileGenerationChanged' });
-    });
-    await page.getByRole('button', { name: '로컬 AI로 시작', exact: true }).waitFor({ timeout: 4000 });
-    assert.match(await page.locator('#localModelReadiness').textContent(), /한국어 모델 설치됨/);
-    assert.equal(await page.locator('#changeFileGeneration').isVisible(), true);
-    assert.equal(await page.evaluate(() => window.mockNative.fileGeneration.mode), 'unset');
-    await page.getByRole('button', { name: '로컬 AI로 시작', exact: true }).click();
-    await page.waitForFunction(() => document.activeElement?.id === 'pickVideo');
-    assert.equal(await page.evaluate(() => window.mockNative.fileGeneration.mode), 'local');
-    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call => ['pickVideo', 'pickLocalVideo'].includes(call.method))), false);
     await page.locator('#pickVideo').click();
-    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'pickLocalVideo'));
+    await page.locator('#draftTranslation').selectOption('local');
+    await page.locator('#draftTarget').selectOption('en');
+    await page.getByRole('button', { name: '번역 언어 모델 받기' }).click();
+    await page.locator('#startFileDraft').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'startFileDraft'));
+    const calls = await page.evaluate(() => window.mockNative.calls);
+    const settings = calls.find(call => call.method === 'startFileDraft').params.settings;
+    assert.equal(settings.translationEngine, 'local');
+    assert.equal(settings.sourceLanguage, 'ko');
+    assert.equal(settings.targetLanguage, 'en');
+    assert.equal(calls.some(call => ['registerPersonalKey', 'checkPersonalFileKey', 'resume'].includes(call.method)), false);
   });
 });
 
@@ -159,6 +213,7 @@ test('saving the file generation mode keeps the radio reachable with arrow keys'
 test('the two microphone buttons keep common Korean words on one line at 390px', { skip: !enabled }, async () => {
   await withFixture(async page => {
     await page.locator('#navVideo').click();
+    await page.locator('#microphoneOptions > summary').click();
     for (const selector of ['#openOnDevice', '#openCloudLive']) {
       const sameLine = await page.locator(selector).evaluate(button => {
         const iterator = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);

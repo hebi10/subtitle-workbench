@@ -82,6 +82,7 @@ public final class JobStore extends SQLiteOpenHelper {
                 requirePrepared(db, id);
                 JSONObject previous = get(id);
                 JSONObject checked = AppSettings.checked(settings == null ? new JSONObject() : settings);
+                AppSettings.requireCloudTranscription(checked);
                 checked.remove("_cloudMode"); checked.remove("_relayOrigin");
                 CloudJobDestination.copy(previous.getJSONObject("settings"), checked);
                 String oldModel = AppSettings.transcriptionModel(previous.getJSONObject("settings"));
@@ -108,7 +109,9 @@ public final class JobStore extends SQLiteOpenHelper {
                 values.put("uri", uri); values.put("name", name == null ? "자막" : name.substring(0, Math.min(name.length(), 512)));
                 values.put("duration_ms", durationMs);
                 values.put("source_sha256", "");
-                values.put("settings", AppSettings.checked(settings == null ? new JSONObject() : settings).toString());
+                JSONObject checked = AppSettings.checked(settings == null ? new JSONObject() : settings);
+                AppSettings.requireCloudTranscription(checked);
+                values.put("settings", checked.toString());
                 values.put("updated_at", System.currentTimeMillis());
                 db.update("jobs", values, "id=?", new String[]{id});
                 db.delete("chunks", "job_id=?", new String[]{id});
@@ -154,6 +157,7 @@ public final class JobStore extends SQLiteOpenHelper {
         String id = UUID.randomUUID().toString();
         transaction(db -> {
             JSONObject safe = safeSettings(settings);
+            AppSettings.requireCloudTranscription(safe);
             ContentValues job = jobValues(id, uri, name, durationMs, safe, prepared ? "paused" : "queued");
             if (prepared) { job.put("stage", "ready"); job.put("progress_message", "시작 전 설정과 API 요금 안내를 확인해 주세요."); }
             db.insertOrThrow("jobs", null, job);
@@ -185,9 +189,45 @@ public final class JobStore extends SQLiteOpenHelper {
     }
 
     String importOfflineCues(String name, JSONArray cues, String sourceUri, OfflineModelCatalog.Spec model, long durationMs) {
-        if (durationMs <= 0 || durationMs > OfflineVoskTranscriber.MAX_FILE_US / 1_000L)
+        return importOfflineCues(name, cues, sourceUri, model, durationMs, new JSONObject());
+    }
+
+    String importOfflineCues(String name, JSONArray cues, String sourceUri, OfflineModelCatalog.Spec model, long durationMs,
+            JSONObject requestedSettings) {
+        if (model == null || durationMs <= 0 || durationMs > OfflineVoskTranscriber.MAX_FILE_US / 1_000L)
             throw new IllegalArgumentException("유효한 로컬 AI 원본 파일 길이가 필요합니다.");
-        return importCues(name, cues, sourceUri, model, durationMs);
+        JSONObject requested = requestedSettings == null ? new JSONObject() : requestedSettings;
+        if ((!requested.has("translationEngine") && !requested.optBoolean("translate", false))
+                || AppSettings.NONE.equals(AppSettings.translationEngine(requested))) {
+            return importCues(name, cues, sourceUri, model, durationMs);
+        }
+
+        validateCues(cues);
+        if (cues.length() == 0) throw new IllegalArgumentException("번역할 원문 자막이 없습니다.");
+        validateVideo(sourceUri, durationMs);
+        String id = UUID.randomUUID().toString();
+        transaction(db -> {
+            // The original transcript and its queued text-only work are committed together.
+            // This job never inherits a review relay from other jobs or the current UI.
+            JSONObject settings = new JSONObject(requested.toString());
+            settings.remove("_cloudMode");
+            settings.remove("_relayOrigin");
+            settings.put("sourceLanguage", model.language).put("transcriptionEngine", AppSettings.LOCAL);
+            settings = AppSettings.checked(settings).put("_offlineModelId", model.id);
+            db.insertOrThrow("jobs", null, jobValues(id, sourceUri, name, durationMs, settings, "queued"));
+
+            ContentValues chunk = new ContentValues();
+            chunk.put("job_id", id);
+            chunk.put("chunk_index", 0);
+            chunk.put("start_ms", 0);
+            chunk.put("end_ms", durationMs);
+            chunk.put("extract_start_ms", 0);
+            chunk.put("extract_end_ms", durationMs);
+            db.insertOrThrow("chunks", null, chunk);
+            int batches = (cues.length() + BATCH_SIZE - 1) / BATCH_SIZE;
+            saveTranscription(id, 0, new JSONObject(), cues, batches);
+        });
+        return id;
     }
 
     private String importCues(String name, JSONArray cues, String sourceUri, OfflineModelCatalog.Spec model, long sourceDurationMs) {
@@ -237,7 +277,12 @@ public final class JobStore extends SQLiteOpenHelper {
                 .put("status", string(cursor, "status")).put("stage", string(cursor, "stage")).put("error", string(cursor, "error"))
                 .put("totalChunks", number(cursor, "total_chunks")).put("completedChunks", number(cursor, "completed_chunks"))
                 .put("createdAt", number(cursor, "created_at")).put("updatedAt", number(cursor, "updated_at"));
-            return result.put("progress", progressSnapshot(result, cursor));
+            JSONObject settings = result.getJSONObject("settings");
+            JSONObject progress = progressSnapshot(result, cursor);
+            boolean localTranslationOnly = AppSettings.LOCAL.equals(AppSettings.translationEngine(settings))
+                    && progress.getInt("transcribedChunks") == result.getInt("totalChunks");
+            return result.put("progress", progress)
+                    .put("requiresCloud", AppSettings.requiresCloud(settings) && !localTranslationOnly);
         } catch (JSONException error) { throw corrupt(); }
     }
 
@@ -302,7 +347,9 @@ public final class JobStore extends SQLiteOpenHelper {
         transaction(db -> {
             JSONObject job = get(id);
             String stage = job.optString("stage");
-            if ("running".equals(job.optString("status")) && Arrays.asList("transcribing", "translating", "waiting").contains(stage)) {
+            boolean paidStage = "transcribing".equals(stage) || "waiting".equals(stage)
+                    || ("translating".equals(stage) && AppSettings.PERSONAL.equals(AppSettings.translationEngine(job.getJSONObject("settings"))));
+            if ("running".equals(job.optString("status")) && paidStage) {
                 setStatus(id, "paused", "중단된 API 요청의 서버 처리 여부를 확인할 수 없습니다. 저장된 결과는 유지됩니다. 이어하기로 재요청하면 추가 비용이 발생할 수 있습니다.");
                 return;
             }
@@ -510,12 +557,7 @@ public final class JobStore extends SQLiteOpenHelper {
     private static JSONObject safeSettings(JSONObject source) throws JSONException {
         JSONObject input = source == null ? new JSONObject() : source;
         // Explicit whitelist: API keys, proxy credentials and arbitrary UI values never reach SQLite.
-        JSONObject safe = new JSONObject().put("sourceLanguage", limited(input.optString("sourceLanguage", "auto"), 16))
-            .put("targetLanguage", limited(input.optString("targetLanguage", "ko"), 32))
-            .put("sttModel", AppSettings.transcriptionModel(input))
-            .put("translationModel", limited(input.optString("translationModel", "gpt-6-luna"), 100)).put("translate", input.optBoolean("translate", true));
-        CloudJobDestination.copy(input, safe);
-        return safe;
+        return AppSettings.checked(input);
     }
 
     private JSONObject progressSnapshot(JSONObject job, Cursor row) throws JSONException {
@@ -600,7 +642,6 @@ public final class JobStore extends SQLiteOpenHelper {
         }
     }
 
-    private static String limited(String value, int max) { if (value.length() > max) throw new IllegalArgumentException("설정 값이 너무 깁니다."); return value; }
     private static void validateCues(JSONArray cues) {
         if (cues == null || cues.length() > 100000) throw new IllegalArgumentException("자막 수가 너무 많습니다.");
         for (int i = 0; i < cues.length(); i++) {

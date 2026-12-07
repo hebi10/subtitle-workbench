@@ -2,12 +2,15 @@ package com.haebi.subtitle;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 import android.provider.OpenableColumns;
 import android.database.Cursor;
 import android.view.View;
@@ -34,7 +37,9 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final int PICK_VIDEO = 101, EXPORT = 102, IMPORT = 103, ON_DEVICE_STT = 105, CLOUD_LIVE = 106, OFFLINE_VOSK = 107;
+    private static final int PICK_FILE_DRAFT = 108, PICK_VIDEO_FOLDER = 109;
     private static final int MAX_TEXT_BYTES = 8 * 1024 * 1024;
+    private static final String SHARE_HANDLED = "draftShareHandled";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService connectionIo = Executors.newSingleThreadExecutor();
     private volatile OpenAiClient.Cancellation connectionCancellation;
@@ -49,6 +54,13 @@ public final class MainActivity extends Activity {
     private FileGenerationSettings fileGeneration;
     private String pendingId;
     private PendingDocument documents;
+    private FileDraftMedia draftMedia;
+    private VideoFolder videoFolder;
+    private String shareError = "";
+    private volatile boolean launchShareHandled;
+    private boolean startingFileDraft;
+    private AlertDialog keyDialog;
+    private CancellationSignal copyingDraft;
     private volatile boolean destroyed;
     private String pendingOnDeviceJobId;
     private String pendingCaptionMode;
@@ -61,6 +73,8 @@ public final class MainActivity extends Activity {
         cloud = new CloudAccessStore(this);
         fileGeneration = new FileGenerationSettings(this);
         documents = new PendingDocument(getFilesDir());
+        draftMedia = new FileDraftMedia(this);
+        videoFolder = new VideoFolder(this);
         web = new WebView(this);
         // Resize the WebView viewport itself: its own padding does not move CSS position:fixed bars.
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
@@ -116,9 +130,41 @@ public final class MainActivity extends Activity {
                     io.execute(() -> dispatch(data));
                 });
         web.loadUrl(ORIGIN + "/assets/web/index.html");
+        io.execute(() -> { try { draftMedia.collectExpiredCopies(store.list()); } catch (RuntimeException ignored) { } });
+        launchShareHandled = state != null && state.getBoolean(SHARE_HANDLED);
+        if (!launchShareHandled) receiveFileShare(getIntent());
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean(SHARE_HANDLED, launchShareHandled);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (FileDraftMedia.isShare(intent)) receiveFileShare(intent);
+        else setIntent(intent);
+    }
+
+    private void receiveFileShare(Intent intent) {
+        if (!FileDraftMedia.isShare(intent)) return;
+        // A recreated Activity must not reopen a completed ACTION_SEND delivery.
+        launchShareHandled = false;
+        setIntent(new Intent(Intent.ACTION_MAIN));
+        io.execute(() -> {
+            try {
+                draftMedia.select(FileDraftMedia.sharedVideo(intent), true);
+                shareError = "";
+                emit("fileDraftChanged", "");
+            } catch (Exception error) {
+                shareError = error instanceof IllegalArgumentException && !FileDraftMedia.UNREADABLE.equals(error.getMessage())
+                        ? error.getMessage() : FileDraftMedia.INVALID_SHARE;
+                emit("fileDraftShareError", shareError);
+            } finally { launchShareHandled = true; }
+        });
     }
 
     @Override protected void onResume() {
@@ -174,7 +220,10 @@ public final class MainActivity extends Activity {
                 case "status":
                     JSONObject cloudStatus = cloud.status();
                     result = cloudStatus.put("fileGeneration", fileGeneration.status(cloudStatus)).put("jobs", store.list())
-                            .put("settings", readSettings()).put("keyCheck", readConnectionCheck()).put("maxDurationMs", JobStore.MAX_DURATION_MS);
+                            .put("settings", readSettings()).put("keyCheck", readConnectionCheck()).put("maxDurationMs", JobStore.MAX_DURATION_MS)
+                            .put("fileDraft", draftMedia.bridge()).put("fileDraftShareError", shareError)
+                            .put("localTranslationTrial", localTranslationTrial());
+                    shareError = "";
                     break;
                 case "setFileGenerationMode":
                     fileGeneration.setMode(params.optString("mode"));
@@ -215,13 +264,13 @@ public final class MainActivity extends Activity {
                         throw new IllegalStateException("설정을 저장할 수 없습니다.");
                     result = options; break;
                 case "setKey":
-                    requireIdleForKeyChange();
-                    String key = params.getString("key").trim();
-                    if (key.isEmpty() || key.length() > 1024 || key.contains("\n") || key.contains("\r"))
-                        throw new IllegalArgumentException("유효한 API 키를 입력해 주세요.");
-                    invalidateConnectionCheck();
-                    cloud.setPersonalKey(key);
+                    savePersonalKey(params.getString("key"));
                     result = cloud.status(); break;
+                case "registerPersonalKey":
+                    openPersonalKeyDialog(id, checkedSettings(params.getJSONObject("settings"))); return;
+                case "checkPersonalFileKey":
+                    checkConnection(id, checkedSettings(params.getJSONObject("settings")), CloudAccess.personal(secrets.getKey()));
+                    return;
                 case "clearKey":
                     requireIdleForKeyChange();
                     invalidateConnectionCheck();
@@ -257,6 +306,30 @@ public final class MainActivity extends Activity {
                         catch (Exception error) { emitError("개인정보처리방침을 열 수 없습니다. 브라우저에서 hebi10.github.io/subtitle-workbench/privacy-policy.html을 열어 주세요."); }
                     });
                     result = true; break;
+                case "pickFileDraft":
+                    String pickerKind = params.optString("kind");
+                    if (!"file".equals(pickerKind) && !"video".equals(pickerKind))
+                        throw new IllegalArgumentException("영상 선택 방법을 확인해 주세요.");
+                    boolean videoOnly = "video".equals(pickerKind);
+                    startDraftPicker(id, PICK_FILE_DRAFT, FileDraftMedia.picker(videoOnly), FileDraftMedia.documents(videoOnly));
+                    return;
+                case "pickVideoFolder":
+                    startDraftPicker(id, PICK_VIDEO_FOLDER, VideoFolder.picker(), null); return;
+                case "searchVideoFolder":
+                    result = videoFolder.list(params.optString("query", "")); break;
+                case "selectFolderFileDraft":
+                    FileDraft folderFile = draftMedia.select(videoFolder.requireVisible(params.getString("id")), true);
+                    result = new JSONObject().put("fileDraft", folderFile.bridge(true)); break;
+                case "selectRecentFileDraft":
+                    String recentUri = store.get(params.getString("jobId")).optString("uri");
+                    if (recentUri.isEmpty()) throw new IllegalArgumentException("원본 영상이 있는 작업을 선택해 주세요.");
+                    result = new JSONObject().put("fileDraft", draftMedia.select(Uri.parse(recentUri), false).bridge(true)); break;
+                case "checkLocalTranslation":
+                    checkLocalTranslation(id, trialSettings(params.getJSONObject("settings"))); return;
+                case "prepareLocalTranslation":
+                    prepareLocalTranslation(id, trialSettings(params.getJSONObject("settings"))); return;
+                case "startFileDraft":
+                    startFileDraft(id, params); return;
                 case "pickVideo":
                     FileGenerationSettings.requireCloudMode(params.optString("cloudMode"), cloud.mode());
                     CloudAccess selected = cloud.current();
@@ -275,7 +348,9 @@ public final class MainActivity extends Activity {
                     result = store.cancelPrepared(params.getString("jobId")); break;
                 case "resume":
                     String resumeId = params.getString("jobId");
-                    CloudJobDestination.requireMatch(store.get(resumeId).getJSONObject("settings"), cloud.current());
+                    JSONObject resumeJob = store.get(resumeId);
+                    if (resumeJob.optBoolean("requiresCloud", true))
+                        CloudJobDestination.requireMatch(resumeJob.getJSONObject("settings"), cloud.current());
                     if (queueResume(store, resumeId, params.has("translationModel") ? params.getString("translationModel") : null)) {
                         String requestId = id;
                         runOnUiThread(() -> {
@@ -404,19 +479,43 @@ public final class MainActivity extends Activity {
     }
 
     private void openOffline(String id, String entry, OfflineModelCatalog.Spec model) {
+        openOffline(id, entry, model, null, null);
+    }
+
+    private void openOffline(String id, String entry, OfflineModelCatalog.Spec model, FileDraft draft, JSONObject settings) {
         runOnUiThread(() -> {
-            if (destroyed) return;
-            if (offlineScreenOpen) { reply(id, null, "로컬 AI 화면이 이미 열려 있습니다."); return; }
+            if (destroyed || offlineScreenOpen) {
+                if (draft != null) FileDraftMedia.releaseLocal(draft.id);
+                if (!destroyed) reply(id, null, "로컬 AI 화면이 이미 열려 있습니다.");
+                return;
+            }
             try {
                 Intent intent = new Intent(this, OfflineVoskActivity.class).putExtra(OfflineVoskActivity.EXTRA_ENTRY, entry);
                 if (model != null) intent.putExtra(OfflineVoskActivity.EXTRA_MODEL, model.id);
+                if (draft != null) {
+                    intent.putExtra(OfflineVoskActivity.EXTRA_DRAFT_ID, draft.id)
+                            .putExtra(OfflineVoskActivity.EXTRA_DRAFT_URI, draft.uri)
+                            .putExtra(OfflineVoskActivity.EXTRA_DRAFT_NAME, draft.name)
+                            .putExtra(OfflineVoskActivity.EXTRA_DRAFT_DURATION, draft.durationMs)
+                            .putExtra(OfflineVoskActivity.EXTRA_DRAFT_SETTINGS, settings.toString());
+                }
                 startActivityForResult(intent, OFFLINE_VOSK);
                 offlineScreenOpen = true;
-                reply(id, true, null);
-            } catch (RuntimeException error) {
+                reply(id, draft == null ? true : new JSONObject().put("local", true), null);
+            } catch (Exception error) {
+                if (draft != null) FileDraftMedia.releaseLocal(draft.id);
                 reply(id, null, "로컬 AI 화면을 열 수 없습니다.");
             }
         });
+    }
+
+    static boolean queueFileDraft(JobStore store, String id) {
+        synchronized (JobStore.WORKER_LOCK) {
+            JSONObject job = store.get(id);
+            if (!"paused".equals(job.optString("status")) || !"ready".equals(job.optString("stage"))) return false;
+            store.requirePrepared(id);
+            return queueResume(store, id, null);
+        }
     }
 
     /** Persist start intent before posting to the UI thread, so key edits cannot race service startup. */
@@ -476,9 +575,76 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void savePersonalKey(String value) {
+        requireIdleForKeyChange();
+        String key = value.trim();
+        if (key.isEmpty() || key.length() > 1024 || key.contains("\n") || key.contains("\r"))
+            throw new IllegalArgumentException("유효한 API 키를 입력해 주세요.");
+        invalidateConnectionCheck();
+        cloud.setPersonalKey(key);
+    }
+
+    private void openPersonalKeyDialog(String id, JSONObject settings) {
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            if (keyDialog != null) { reply(id, null, "열려 있는 API 키 입력을 먼저 완료해 주세요."); return; }
+
+            android.widget.EditText input = new android.widget.EditText(this);
+            input.setHint("OpenAI API 키");
+            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            input.setSingleLine(true);
+            // Keep the key out of view state, autofill and screen capture.
+            input.setSaveEnabled(false);
+            input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+            android.widget.FrameLayout wrapper = new android.widget.FrameLayout(this);
+            int inset = Math.round(24 * getResources().getDisplayMetrics().density);
+            wrapper.setPadding(inset, 0, inset, 0);
+            wrapper.addView(input, new android.widget.FrameLayout.LayoutParams(-1, -2));
+            boolean[] submitted = {false};
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                    .setTitle("OpenAI API 키 등록")
+                    .setMessage("본인의 OpenAI API 키를 이 기기에 암호화해 저장합니다.")
+                    .setView(wrapper)
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("등록 및 연결 확인", null)
+                    .create();
+            keyDialog = dialog;
+            dialog.setOnDismissListener(event -> {
+                input.getText().clear();
+                keyDialog = null;
+                if (!submitted[0] && !destroyed) reply(id, JSONObject.NULL, null);
+            });
+            dialog.show();
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+            input.requestFocus();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String key = input.getText().toString().trim();
+                if (key.isEmpty()) { input.setError("API 키를 입력해 주세요."); return; }
+                submitted[0] = true;
+                dialog.dismiss();
+                io.execute(() -> {
+                    try {
+                        savePersonalKey(key);
+                        checkConnection(id, settings, CloudAccess.personal(secrets.getKey()));
+                    } catch (RuntimeException error) {
+                        reply(id, null, error instanceof IllegalArgumentException ? error.getMessage()
+                                : "API 키를 저장하지 못했습니다. 다시 시도해 주세요.");
+                    }
+                });
+            });
+        });
+    }
+
     private void checkConnection(String requestId, JSONObject settings) {
+        checkConnection(requestId, settings, cloud.current());
+    }
+
+    private void checkConnection(String requestId, JSONObject settings, CloudAccess access) {
         if (connectionCancellation != null) throw new IllegalArgumentException("API 연결을 확인하고 있습니다. 잠시 기다려 주세요.");
-        CloudAccess access = cloud.current();
         SharedPreferences preferences = getSharedPreferences("app_settings", MODE_PRIVATE);
         long revision = preferences.getLong("keyRevision", 0);
         String persistedSettings = preferences.getString("settings", "{}");
@@ -554,6 +720,242 @@ public final class MainActivity extends Activity {
         return checked;
     }
 
+    private void startDraftPicker(String id, int requestCode, Intent primary, Intent fallback) {
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            if (pendingId != null) { reply(id, null, "열려 있는 파일 선택을 먼저 완료해 주세요."); return; }
+            pendingId = id;
+            io.execute(() -> {
+                try {
+                    documents.save(new JSONObject().put("id", id).put("type", requestCode));
+                    runOnUiThread(() -> {
+                        if (destroyed) return;
+                        try {
+                            startActivityForResult(primary, requestCode);
+                        } catch (android.content.ActivityNotFoundException unsupported) {
+                            if (fallback == null) { failDraftPicker(id); return; }
+                            try { startActivityForResult(fallback, requestCode); }
+                            catch (RuntimeException error) { failDraftPicker(id); }
+                        } catch (RuntimeException error) { failDraftPicker(id); }
+                    });
+                } catch (Exception error) {
+                    runOnUiThread(() -> pendingId = null);
+                    reply(id, null, "파일 선택 정보를 저장할 수 없습니다.");
+                }
+            });
+        });
+    }
+
+    private void failDraftPicker(String id) {
+        pendingId = null;
+        io.execute(() -> { try { documents.clear(); } catch (Exception ignored) { } });
+        reply(id, null, "파일 선택기를 열 수 없습니다.");
+    }
+
+    private void receiveDraftPicker(int requestCode, int resultCode, Intent data) {
+        pendingId = null;
+        Uri uri = data == null ? null : data.getData();
+        io.execute(() -> {
+            String requestId = "";
+            try {
+                JSONObject pending = documents.read();
+                if (pending.optInt("type") != requestCode)
+                    throw new IllegalArgumentException("파일 선택 정보를 복원하지 못했습니다. 다시 선택해 주세요.");
+                requestId = pending.getString("id");
+                documents.clear();
+                if (resultCode != RESULT_OK || uri == null) {
+                    reply(requestId, requestCode == PICK_VIDEO_FOLDER ? JSONObject.NULL
+                            : new JSONObject().put("fileDraft", JSONObject.NULL), null);
+                    return;
+                }
+                if (requestCode == PICK_VIDEO_FOLDER) {
+                    reply(requestId, videoFolder.select(uri), null);
+                    emit("videoFolderChanged", "");
+                    return;
+                }
+                FileDraft selected = draftMedia.select(uri, true);
+                shareError = "";
+                reply(requestId, new JSONObject().put("fileDraft", selected.bridge(true)), null);
+                // The original request callback may be gone if Android restored the Activity.
+                emit("fileDraftPicked", "");
+            } catch (Exception error) {
+                String message = error instanceof IllegalArgumentException ? error.getMessage() : FileDraftMedia.UNREADABLE;
+                reply(requestId, null, message);
+                emitError(message);
+            }
+        });
+    }
+
+    private void startFileDraft(String id, JSONObject params) throws Exception {
+        if (startingFileDraft) throw new IllegalArgumentException("영상을 준비하는 중입니다. 잠시 기다려 주세요.");
+        String mode = params.optString("mode");
+        if (!FileGenerationSettings.LOCAL.equals(mode) && !FileGenerationSettings.PERSONAL.equals(mode))
+            throw new IllegalArgumentException("음성 인식 방식을 선택해 주세요.");
+        FileDraft draft = draftMedia.require(params.getString("draftId"));
+        JSONObject requestedSettings = params.getJSONObject("settings").put("transcriptionEngine", mode);
+        OfflineModelCatalog.Spec localModel = null;
+        if (FileGenerationSettings.LOCAL.equals(mode)) {
+            if (draft.durationMs > OfflineVoskTranscriber.MAX_FILE_US / 1000L)
+                throw new IllegalArgumentException("로컬 AI는 최대 60분까지 지원합니다. 짧은 파일이나 다른 방식을 선택해 주세요.");
+            localModel = fileGeneration.requireInstalledModel();
+            requestedSettings.put("sourceLanguage", localModel.language);
+        }
+        JSONObject settings = checkedSettings(requestedSettings);
+        if (AppSettings.LOCAL.equals(AppSettings.translationEngine(settings))) {
+            requireLocalTranslationTrial();
+            if (!com.google.android.gms.tasks.Tasks.await(LocalTranslation.isReady(settings), 5,
+                    java.util.concurrent.TimeUnit.SECONDS))
+                throw new IllegalArgumentException("기기 번역 언어 모델을 먼저 다운로드해 주세요.");
+        }
+        if (AppSettings.requiresCloud(settings)) validatePersonalFileAccess();
+        if (draft.durable) launchFileDraft(id, draft, localModel, settings);
+        else confirmDraftCopy(id, draft, localModel, settings);
+    }
+
+    private boolean localTranslationTrial() {
+        return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    private void requireLocalTranslationTrial() {
+        if (!localTranslationTrial()) throw new IllegalArgumentException("기기 번역은 테스트 앱에서 사용할 수 있습니다.");
+    }
+
+    private JSONObject trialSettings(JSONObject requested) throws Exception {
+        requireLocalTranslationTrial();
+        if (AppSettings.LOCAL.equals(AppSettings.transcriptionEngine(requested)))
+            requested.put("sourceLanguage", fileGeneration.requireInstalledModel().language);
+        return checkedSettings(requested.put("translationEngine", AppSettings.LOCAL));
+    }
+
+    private void checkLocalTranslation(String id, JSONObject settings) {
+        LocalTranslation.isReady(settings).addOnCompleteListener(checked -> {
+            if (checked.isSuccessful()) reply(id, checked.getResult(), null);
+            else reply(id, null, "기기 번역 모델을 확인하지 못했습니다.");
+        });
+    }
+
+    private void prepareLocalTranslation(String id, JSONObject settings) {
+        LocalTranslation.download(settings).addOnCompleteListener(download -> {
+            if (download.isSuccessful()) reply(id, true, null);
+            else reply(id, null, "기기 번역 모델을 다운로드하지 못했습니다. Wi-Fi와 저장 공간을 확인해 주세요.");
+        });
+    }
+
+    private CloudAccess validatePersonalFileAccess() {
+        CloudAccess access = CloudAccess.personal(secrets.getKey());
+        if (!CloudAccess.PERSONAL.equals(cloud.mode())) requireIdleForKeyChange();
+        return access;
+    }
+
+    private void ensurePersonalFileAccess(JSONObject settings) throws Exception {
+        CloudAccess access = validatePersonalFileAccess();
+        if (!CloudAccess.PERSONAL.equals(cloud.mode())) {
+            invalidateConnectionCheck();
+            cloud.usePersonal();
+        }
+        CloudJobDestination.pin(settings, access);
+    }
+
+    private void confirmDraftCopy(String id, FileDraft draft, OfflineModelCatalog.Spec model, JSONObject settings) {
+        startingFileDraft = true;
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("동영상 사본을 만든 뒤 시작할까요?")
+                    .setMessage("공유한 영상의 접근 권한은 일시적입니다. 앱 저장 공간에 사본을 만들면 작업을 다시 열 수 있습니다.")
+                    .setNegativeButton("취소", (dialog, which) -> finishDraftCopy(id))
+                    .setOnCancelListener(dialog -> finishDraftCopy(id))
+                    .setPositiveButton("사본 만든 뒤 시작", (dialog, which) -> copyDraft(id, draft, model, settings))
+                    .show();
+        });
+    }
+
+    private void finishDraftCopy(String id) {
+        if (!destroyed) io.execute(() -> { startingFileDraft = false; reply(id, JSONObject.NULL, null); });
+    }
+
+    private void copyDraft(String id, FileDraft draft, OfflineModelCatalog.Spec model, JSONObject settings) {
+        if (destroyed) return;
+        CancellationSignal cancellation = new CancellationSignal();
+        copyingDraft = cancellation;
+        android.widget.ProgressBar progress = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        progress.setMax(100);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("동영상 사본을 만드는 중")
+                .setView(progress).setCancelable(false).setNegativeButton("중단", (window, which) -> cancellation.cancel()).show();
+        io.execute(() -> {
+            try {
+                FileDraft selected = draftMedia.copy(draftMedia.require(draft.id), cancellation, percent ->
+                        runOnUiThread(() -> {
+                            if (destroyed) return;
+                            progress.setIndeterminate(false);
+                            progress.setProgress(percent);
+                        }));
+                cancellation.throwIfCanceled();
+                if (!destroyed) launchFileDraft(id, selected, model, settings);
+            } catch (OperationCanceledException cancelled) {
+                reply(id, JSONObject.NULL, null);
+            } catch (Exception error) {
+                reply(id, null, cancellation.isCanceled() ? null : error instanceof IllegalArgumentException
+                        ? error.getMessage() : "동영상 사본을 만들 수 없습니다. ‘파일에서 찾기’에서 다시 선택해 주세요.");
+            } finally {
+                startingFileDraft = false;
+                runOnUiThread(() -> { copyingDraft = null; if (dialog.isShowing()) dialog.dismiss(); });
+            }
+        });
+    }
+
+    private void launchFileDraft(String id, FileDraft draft, OfflineModelCatalog.Spec localModel,
+                                 JSONObject settings) throws Exception {
+        String jobId;
+        JSONObject payload;
+        synchronized (FileDraftMedia.ADMISSION_LOCK) {
+            FileDraft latest = draftMedia.require(draft.id);
+            if (!latest.uri.equals(draft.uri) || !latest.durable)
+                throw new IllegalArgumentException("선택한 영상이 바뀌었습니다. 새 작업의 영상 정보를 확인해 주세요.");
+            if (AppSettings.requiresCloud(settings)) ensurePersonalFileAccess(settings);
+            if (localModel != null) {
+                FileDraftMedia.reserveLocal(draft.id);
+                openOffline(id, OfflineVoskActivity.ENTRY_FILE, localModel, draft, settings);
+                return;
+            }
+            if (getCacheDir().getUsableSpace() < 64L * 1024 * 1024)
+                throw new IllegalArgumentException("오디오 추출을 위해 기기 저장 공간을 64MB 이상 확보해 주세요.");
+            String claimed = draftMedia.queuedJob(draft.id);
+            jobId = claimed.isEmpty() ? store.createPrepared(draft.uri, draft.name, draft.durationMs, settings) : claimed;
+            if (claimed.isEmpty()) {
+                try { draftMedia.claim(draft.id, jobId); }
+                catch (RuntimeException error) { store.cancelPrepared(jobId); throw error; }
+            }
+            queueFileDraft(store, jobId);
+            try { draftMedia.clear(draft.id); }
+            catch (RuntimeException ignored) { /* A queued job remains recoverable if the device cannot clear its draft. */ }
+            payload = jobPayload(jobId);
+        }
+        runOnUiThread(() -> {
+            if (destroyed) return;
+            try {
+                JobService.start(this, jobId);
+                reply(id, payload, null);
+            } catch (RuntimeException error) {
+                io.execute(() -> {
+                    final String message = "백그라운드 작업을 시작하지 못했습니다. 작업 화면에서 다시 이어해 주세요.";
+                    try {
+                        JSONObject recovered;
+                        synchronized (JobStore.WORKER_LOCK) {
+                            String status = store.get(jobId).optString("status");
+                            boolean active = JobService.isWorking(jobId) || "running".equals(status) || "completed".equals(status);
+                            if (!active && "queued".equals(status)) store.setStatus(jobId, "paused", message);
+                            recovered = jobPayload(jobId).put("started", active);
+                            if (!active) recovered.put("startError", message);
+                        }
+                        reply(id, recovered, null);
+                    } catch (Exception ignored) { reply(id, null, message); }
+                });
+            }
+        });
+    }
+
     private void startPicker(String id, int type, JSONObject settings, String exportText, String name, String mime, String replaceJobId) {
         runOnUiThread(() -> {
             if (pendingId != null) { reply(id, null, "열려 있는 파일 선택을 먼저 완료해 주세요."); return; }
@@ -588,6 +990,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PICK_FILE_DRAFT || requestCode == PICK_VIDEO_FOLDER) {
+            receiveDraftPicker(requestCode, resultCode, data);
+            return;
+        }
         if (requestCode == ON_DEVICE_STT || requestCode == CLOUD_LIVE || requestCode == OFFLINE_VOSK) {
             if (requestCode == OFFLINE_VOSK) {
                 offlineScreenOpen = false;
@@ -596,6 +1002,8 @@ public final class MainActivity extends Activity {
             }
             String storedJobId = data == null ? null : data.getStringExtra("jobId");
             if (resultCode == RESULT_OK && storedJobId != null) {
+                String savedDraft = data.getStringExtra(OfflineVoskActivity.EXTRA_DRAFT_ID);
+                if (savedDraft != null) io.execute(() -> { try { draftMedia.clear(savedDraft); } catch (RuntimeException ignored) { } });
                 pendingOnDeviceJobId = storedJobId;
                 pendingCaptionMode = requestCode == CLOUD_LIVE ? "GPT 실시간" :
                         requestCode == OFFLINE_VOSK ? "독립 로컬 AI" : "온디바이스";
@@ -709,6 +1117,8 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         destroyed = true;
         if (inlinePreview != null) inlinePreview.close();
+        if (keyDialog != null) keyDialog.dismiss();
+        if (copyingDraft != null) copyingDraft.cancel();
         OpenAiClient.Cancellation active = connectionCancellation;
         if (active != null) active.cancel();
         connectionIo.shutdownNow();

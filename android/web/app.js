@@ -56,40 +56,28 @@ let changingConnection = false;
 let connectionError = '';
 const busyNodes = new WeakSet();
 const jobActionsInFlight = new Set();
-const FIRST_RUN_GUIDE_KEY = 'subtitle-editorial-first-run-guide-v2';
-let firstRunDismissed = false;
-try { firstRunDismissed = localStorage.getItem(FIRST_RUN_GUIDE_KEY) === 'dismissed'; } catch {}
-
-function updateFirstRunGuide() {
-  $('firstRunGuide').hidden = firstRunDismissed || jobs.length > 0;
-}
-function dismissFirstRunGuide() {
-  firstRunDismissed = true;
-  try { localStorage.setItem(FIRST_RUN_GUIDE_KEY, 'dismissed'); } catch {}
-  updateFirstRunGuide();
-  const selected = $('sourceChoices').querySelector('button[aria-pressed="true"]') || $('chooseFile');
-  selected.focus();
-}
-
-function selectSource(mode) {
-  const sources = {
-    file: { buttons: ['guideFile', 'chooseFile'], section: '.file-source' },
-    microphone: { buttons: ['guideMic', 'chooseMicrophone'], section: '.microphone-source' },
-    offline: { buttons: ['guideOffline', 'chooseOffline'], section: '.offline-source' },
-  };
-  for (const [key, source] of Object.entries(sources)) {
-    const selected = key === mode;
-    for (const id of source.buttons) $(id).setAttribute('aria-pressed', String(selected));
-    document.querySelector('#videoView ' + source.section).classList.toggle('source-selected', selected);
-  }
-}
+const FILE_CHOICES_KEY = 'subtitle-file-draft-choices';
+let fileDraft = null;
+let draftOptions = null;
+let draftRevision = 0;
+let draftActionBusy = false;
+let fileKeyFailed = false;
+let shareArrival = false;
+let recentFilesKey = '';
+let reportedShareError = '';
+let folderSearchRevision = 0;
+let folderSearchTimer;
+let localTranslationTrial = false;
+let localModelCheck = null;
+const localTranslationLanguages = ['ko', 'en', 'ja'];
 
 
 export function nativeCall(method, params = {}) {
   return new Promise((resolve, reject) => {
     if (!window.Native?.postMessage) { reject(new Error('Android 앱에서 열어 주세요. 네이티브 연결을 찾을 수 없습니다.')); return; }
     const id = `web-${pageSession}-${++serial}`;
-    const timeoutMs = method === 'checkConnection' ? 65000 : ['pickVideo', 'importSubtitles', 'export', 'preview'].includes(method) ? 600000 : 30000;
+    const timeoutMs = ['checkConnection', 'checkPersonalFileKey'].includes(method) ? 65000
+      : ['pickVideo', 'pickFileDraft', 'pickVideoFolder', 'registerPersonalKey', 'startFileDraft', 'prepareLocalTranslation', 'importSubtitles', 'export', 'preview'].includes(method) ? 600000 : 30000;
     const timeout = setTimeout(() => { pending.delete(id); reject(new Error('앱 응답이 지연되었습니다. 작업 목록을 새로고침한 뒤 다시 시도해 주세요.')); }, timeoutMs);
     pending.set(id, { resolve, reject, timeout });
     try { window.Native.postMessage(JSON.stringify({ id, method, params })); }
@@ -108,6 +96,14 @@ window.nativeResult = (response) => {
 window.onDeviceCaptionSaved = async (jobId, mode = '온디바이스') => {
   try {
     await refresh();
+    const job = jobs.find(item => item.id === jobId) || (await nativeCall('loadJob', { jobId })).job;
+    if (job?.status !== 'completed') {
+      jobsPage = 0;
+      await show('jobs');
+      focusJob(jobId);
+      message('원문 자막을 저장했습니다. 작업에서 번역 진행을 확인하세요.');
+      return;
+    }
     await openJob(jobId, 'results');
     const label = mode === '독립 로컬 AI' ? '로컬 AI 자막' : `${mode} 마이크 자막`;
     message(`${label}을 저장했습니다. 결과에서 편집하거나 내보내세요.`);
@@ -116,6 +112,8 @@ window.onDeviceCaptionSaved = async (jobId, mode = '온디바이스') => {
   }
 };
 window.nativeEvent = (event) => {
+  if (['fileDraftChanged', 'fileDraftPicked'].includes(event?.type)) shareArrival = true;
+  if (event?.type === 'videoFolderChanged' && $('videoFolder').open) void searchVideoFolder();
   if (event?.type === 'openFileGenerationSettings') {
     void openSettings('fileGenerationSettings').catch((error) => message(error.message || String(error), true));
   }
@@ -203,6 +201,8 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   const generationRevision = fileGenerationRevision;
+  const mediaRevision = draftRevision;
+  const enteredShare = shareArrival;
   try {
     const state = await nativeCall('status');
     if (state.settings) savedSettings = { ...savedSettings, ...state.settings };
@@ -225,6 +225,11 @@ async function refresh() {
         model: null,
       };
     }
+    localTranslationTrial = state.localTranslationTrial === true;
+    if (mediaRevision === draftRevision && state.fileDraft !== undefined) assignFileDraft(state.fileDraft);
+    const shareError = state.fileDraftShareError || '';
+    if (shareError && shareError !== reportedShareError) message(shareError, true);
+    reportedShareError = shareError;
     if (previousMode !== connection.cloudMode) { $('reviewRelayCode').value = ''; $('apiKey').value = ''; connectionError = ''; }
     if (!relayDraftTouched) $('reviewRelayUrl').value = connection.reviewRelay.url;
     if (firstStatus) $('apiSettings').open = fileGeneration.mode === 'personal' && !connection.hasKey;
@@ -250,12 +255,23 @@ async function refresh() {
         syncEditorButtons();
       }
     }
-    updateFirstRunGuide();
-    if (!initialViewSet) await show(jobs.length ? 'jobs' : 'video');
+    if (enteredShare) {
+      shareArrival = false;
+      if (fileDraft && initialViewSet && view === 'editor') {
+        message('공유한 동영상이 준비되었습니다. 영상 추가에서 확인하세요.');
+      } else if (fileDraft) {
+        await show('video');
+        $('fileDraftHeading').focus();
+      }
+    }
+    if (!initialViewSet) await show(fileDraft || !jobs.length ? 'video' : 'jobs');
     else if (view === 'results' && !current && !changingJob) await ensureResult();
     renderResults();
   } catch (error) { message(error.message, true); }
-  finally { refreshing = false; }
+  finally {
+    refreshing = false;
+    if (shareArrival && !enteredShare && !document.hidden) void refresh();
+  }
 }
 
 function prioritizeJobAction(actions, job, ready) {
@@ -335,6 +351,8 @@ function renderJobs() {
     const old = existing.get(job.id);
     const ready = isPrepared(job);
     const sameDestination = matchesJobDestination(job);
+    const requiresCloud = job.requiresCloud !== false;
+    const canRun = !requiresCloud || (connection.hasKey && sameDestination);
     const renderKey = JSON.stringify([job, connection.hasKey, connection.cloudMode, connection.reviewRelay.url, savedSettings.translationModel, savedSettings.sttModel, jobActionsInFlight.has(job.id), pendingDeletionId === job.id]);
     if (old && (old.dataset.renderKey === renderKey || (ready && old.dataset.prepared === 'true'))) {
       if (ready) {
@@ -476,16 +494,18 @@ function renderJobs() {
       actions.append(actionIcon(pause, 'stop'));
     }
     if (['paused', 'error'].includes(job.status)) {
-      const start = button(ready ? '생성 시작' : '이어하기', () => resumeJob(job.id), !connection.hasKey || !sameDestination || jobActionsInFlight.has(job.id));
-      start.dataset.needsKey = 'true';
-      if (ready || job.status === 'paused' || (job.status === 'error' && connection.hasKey && sameDestination)) start.classList.add('primary');
+      const translationOnly = job.settings?.transcriptionEngine === 'local' || !requiresCloud;
+      const startLabel = ready ? '생성 시작' : translationOnly ? '번역만 다시 시도' : '이어하기';
+      const start = button(startLabel, () => resumeJob(job.id), !canRun || jobActionsInFlight.has(job.id));
+      start.dataset.needsKey = String(requiresCloud);
+      if (ready || job.status === 'paused' || (job.status === 'error' && canRun)) start.classList.add('primary');
       actions.append(actionIcon(start, 'play'));
       const selectedModel = savedSettings.translationModel;
-      if (!ready && settings.translate !== false && settings.translationModel && selectedModel !== settings.translationModel) {
+      if (!ready && requiresCloud && settings.translationEngine !== 'local' && settings.translate !== false && settings.translationModel && selectedModel !== settings.translationModel) {
         inspection.append(el('p', `저장된 모델: ${selectedModel}. 이 모델로 이어하면 남은 번역에만 적용됩니다.`, 'hint job-model-note'));
         inspection.append(button('현재 모델로 이어하기', () => resumeJob(job.id, selectedModel), !connection.hasKey || !sameDestination || jobActionsInFlight.has(job.id)));
       }
-      if (!connection.hasKey || !sameDestination || job.status === 'error') {
+      if (requiresCloud && (!canRun || job.status === 'error')) {
         const settingsButton = button('API 설정 확인', () => openSettings());
         if (!connection.hasKey || !sameDestination) settingsButton.classList.add('primary');
         actions.append(settingsButton);
@@ -504,7 +524,8 @@ function renderJobs() {
   updateSelector($('preparedJobSelector'), prepared, preparedJobId);
   $('preparedJobLabel').hidden = prepared.length < 2;
   $('preparedJobsHeading').hidden = prepared.length === 0;
-  reconcileChildren($('preparedJobs'), preparedJobId ? [jobCards.get(preparedJobId)] : [el('p', '영상을 선택하면 여기에서 생성을 준비합니다.', 'empty')]);
+  $('preparedJobs').hidden = !preparedJobId;
+  reconcileChildren($('preparedJobs'), preparedJobId ? [jobCards.get(preparedJobId)] : []);
   const pages = Math.max(1, Math.ceil(matches.length / JOBS_PAGE_SIZE));
   jobsPage = Math.max(0, Math.min(jobsPage, pages - 1));
   const visibleJobs = matches.slice(jobsPage * JOBS_PAGE_SIZE, (jobsPage + 1) * JOBS_PAGE_SIZE);
@@ -679,7 +700,7 @@ function formatSavedAt(value) {
   return Number.isNaN(date.getTime()) ? '저장 시각 확인 불가' : new Intl.DateTimeFormat('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date);
 }
 function stageLabel(stage) {
-  return ({ extracting: '오디오 구간 추출 중', transcribing: '음성 인식 중', translating: '자막 번역 중', extract: '오디오 구간 추출 중', transcribe: '음성 인식 중', translate: '자막 번역 중' })[stage] || `진행 단계: ${stage}`;
+  return ({ extracting: '오디오 구간 추출 중', transcribing: '음성을 받아쓰는 중', translating: '자막을 번역하는 중', extract: '오디오 구간 추출 중', transcribe: '음성을 받아쓰는 중', translate: '자막을 번역하는 중' })[stage] || `진행 단계: ${stage}`;
 }
 
 async function loadCurrentJob(jobId) {
@@ -756,6 +777,7 @@ function renderResultQuickList(candidates) {
 }
 
 function renderResults() {
+  syncTranslationAttribution();
   const candidates = jobs.filter((job) => !isPrepared(job));
   renderResultQuickList(candidates);
   updateSelector($('resultJobSelector'), candidates, current?.id);
@@ -1114,12 +1136,20 @@ function jobDestination(job) {
   return { mode: settings._cloudMode === 'relay' ? 'relay' : 'personal', origin: settings._relayOrigin || '' };
 }
 function matchesJobDestination(job) {
+  if (job?.requiresCloud === false) return true;
   const destination = jobDestination(job);
   return destination.mode === connection.cloudMode && (destination.mode !== 'relay' || destination.origin === connection.reviewRelay.url);
 }
 function jobTransmissionNotice(job) {
   const destination = jobDestination(job);
-  const data = job.settings?.translate === false ? '추출 오디오' : '추출 오디오·번역용 자막';
+  if (job.requiresCloud === false && job.settings?.translationEngine === 'local') {
+    return '남은 번역은 기기에서 처리합니다.';
+  }
+  if (job.settings?.transcriptionEngine === 'local' && job.settings?.translationEngine === 'local') {
+    return '기기에서 번역합니다.';
+  }
+  const data = job.settings?.transcriptionEngine === 'local' ? '번역용 자막'
+    : job.settings?.translate === false || job.settings?.translationEngine === 'local' ? '추출 오디오' : '추출 오디오·번역용 자막';
   const retry = '분할·재요청으로 사용량이 늘 수 있습니다.';
   if (destination.mode === 'relay') {
     return `테스트 서버 ${destination.origin || '(주소 미설정)'} → OpenAI로 ${data} 전송. 개인 API 계정에는 요금이 청구되지 않으며 서버 공유 한도가 적용됩니다. ${retry}`;
@@ -1127,6 +1157,10 @@ function jobTransmissionNotice(job) {
   return `개인 API · ${data} OpenAI 전송. API 사용 요금은 본인 계정에 청구됩니다(앱·ChatGPT 구독 별도). ${retry}`;
 }
 function jobWorkloadDetail(job) {
+  if (job.settings?.transcriptionEngine === 'local') {
+    return job.settings.translationEngine === 'local' ? '기기에 저장된 원문 자막을 번역합니다.'
+      : '기기에 저장된 원문 자막만 번역하며, 미완료 번역부터 이어합니다.';
+  }
   const workload = describeApiWorkload({
     durationSeconds: Number(job.durationMs) / 1000,
     chunkCount: Number(job.totalChunks),
@@ -1139,51 +1173,22 @@ function jobDestinationWarning(job) {
   const destination = jobDestination(job);
   return `${destination.mode === 'relay' ? `테스트 서버 ${destination.origin}` : '개인 API'}로 준비한 작업입니다. API 설정에서 원래 연결로 전환해야 시작하거나 이어할 수 있습니다.`;
 }
-function canStartLocal() {
-  return fileGeneration.mode === 'unset' && fileGeneration.model?.installed === true;
-}
 function syncFileGeneration({ relay, matches, locked, draftMode }) {
   const { mode, model } = fileGeneration;
   const local = mode === 'local';
   const personal = mode === 'personal';
-  const localAvailable = canStartLocal();
   const personalReady = personal && !relay && connection.hasPersonalKey;
-  const ready = personalReady || (local && Boolean(model?.installed));
-  const fileAction = $('pickVideo');
-  const setupAction = $('openConnection');
-  fileAction.hidden = !ready;
-  if (!busyNodes.has(fileAction)) fileAction.disabled = !ready || (personal && changingConnection);
-  setupAction.hidden = ready;
-  if (!busyNodes.has(setupAction)) setupAction.disabled = !settingsHydrated;
-  $('fileSetupAction').textContent = local ? '모델 다운로드' : personal ? 'API 키 설정'
-    : localAvailable ? '로컬 AI로 시작' : '생성 방식 선택';
-  $('fileCapacity').hidden = !personal && !local;
-  $('fileCapacity').textContent = local ? '최대 60분' : personal ? '최대 3시간' : '';
-  $('changeFileGeneration').hidden = !personal && !local && !localAvailable;
-  $('fileCloudDefaults').hidden = !personal;
-  $('cloudTransmissionNotice').hidden = !personalReady || jobs.some(isPrepared);
-  $('cloudTransmissionNotice').textContent = '추출한 오디오와 번역에 필요한 자막 텍스트를 OpenAI로 전송합니다. API 요금은 본인 계정에 청구됩니다.';
 
   const personalState = !connection.hasPersonalKey ? 'API 연결 필요'
     : relay ? '개인 API 연결로 전환 필요'
     : connectionError ? '연결 확인 실패 · 설정 확인'
-    : matches ? '연결 확인됨 · 파일 선택 가능' : '연결 저장됨 · 인증 확인 별도';
+    : matches ? '연결 확인됨' : '키 저장됨 · 연결 미확인';
   const localState = model?.installed ? model.label + ' 모델 설치됨'
     : model ? model.label + ' 모델 설치 필요' : '영상에서 말하는 언어의 모델 선택 필요';
   const modelReadiness = model?.installed ? localState + ' · 개인 API 불필요' : '모델 설치 필요 · 개인 API 불필요';
   if ($('localModelReadiness').textContent !== modelReadiness) $('localModelReadiness').textContent = modelReadiness;
-  const status = local || localAvailable ? localState : personal ? personalState : '생성 방식 선택 · 로컬 AI 권장';
+  const status = local ? localState : personal ? personalState : '새 작업 화면에서 선택할 수 있습니다.';
   const modeLabel = local ? '로컬 AI' : personal ? '개인 OpenAI API' : '미선택';
-  const state = local || localAvailable ? (ready || localAvailable ? 'verified' : 'missing')
-    : (personalReady ? (connectionError ? 'error' : matches ? 'verified' : 'saved') : 'missing');
-  const fileSummary = local || personal ? modeLabel + ' · ' + status : status;
-  if ($('connectionSummary').textContent !== fileSummary) $('connectionSummary').textContent = fileSummary;
-  $('connectionCard').classList.toggle('connected', ready);
-  $('connectionCard').dataset.state = state;
-  $('chooseFile').dataset.state = state;
-  $('chooseFileStatus').textContent = status;
-  $('keyHint').hidden = !personalReady || !connectionError;
-  $('keyHint').textContent = connectionError;
 
   $('fileGenerationChoices').disabled = !settingsHydrated || busyNodes.has($('fileGenerationChoices'));
   $('fileGenerationLocal').checked = local;
@@ -1199,6 +1204,7 @@ function syncFileGeneration({ relay, matches, locked, draftMode }) {
   $('fileGenerationUsePersonal').hidden = !relay || draftMode !== 'personal' || !connection.hasPersonalKey;
   if (!busyNodes.has($('fileGenerationUsePersonal'))) $('fileGenerationUsePersonal').disabled = locked;
   if (!busyNodes.has($('pickRelayVideo'))) $('pickRelayVideo').disabled = !relay || !connection.reviewRelay.hasCode || changingConnection;
+  syncFileDraft();
 }
 function syncConnection() {
   const selected = readSettings();
@@ -1222,7 +1228,6 @@ function syncConnection() {
   // The header state must describe the current saved connection, not the unsaved draft.
   $('apiSettingsSummary').textContent = `${modeLabel} · ${checkingConnection ? '확인 중' : !connection.hasKey ? '연결 필요' : connectionError ? '확인 실패' : matches ? '연결 확인됨' : '연결 미확인'}`;
   $('defaultSettingsSummary').textContent = settingsSummary(savedSettings);
-  $('videoSettingsSummary').textContent = `다음 영상: ${settingsSummary(savedSettings)}`;
   const connectionHealth = checkingConnection ? 'checking' : !connection.hasKey ? 'missing' : connectionError ? 'error' : matches ? 'verified' : 'saved';
   const healthLabels = { checking: '확인 중', missing: '연결 필요', error: '확인 실패', verified: '연결 확인됨', saved: '연결 미확인' };
   $('settingsConnectionHealth').dataset.state = connectionHealth;
@@ -1354,57 +1359,11 @@ $('fileGenerationChoices').addEventListener('change', (event) => {
     }
   });
 });
-$('dismissFirstRunGuide').addEventListener('click', dismissFirstRunGuide);
 async function openPersonalFileSettings() {
   connectionModeDraft = connection.cloudMode === 'relay' ? 'personal' : null;
   syncConnection();
   await openSettings();
 }
-function openFileSetup() {
-  if (fileGeneration.mode === 'local') return nativeCall('openLocalModelManager');
-  if (fileGeneration.mode === 'personal') return openPersonalFileSettings();
-  return openSettings('fileGenerationSettings');
-}
-async function openFileAction() {
-  if (!canStartLocal()) return openFileSetup();
-  const navigation = navigationRevision;
-  await saveFileGenerationMode('local');
-  if (navigation === navigationRevision && view === 'video') focusFileSource();
-}
-function focusFileSource() {
-  selectSource('file');
-  if ($('pickVideo').disabled) {
-    if (fileGeneration.mode === 'local' || canStartLocal()) {
-      $('openConnection').focus();
-      $('openConnection').scrollIntoView({ block: 'center' });
-    } else {
-      void openFileSetup().catch((error) => message(error.message || String(error), true));
-    }
-  } else {
-    $('pickVideo').focus();
-    $('pickVideo').scrollIntoView({ block: 'center' });
-  }
-}
-function focusMicrophoneSource() {
-  selectSource('microphone');
-  $('openOnDevice').focus();
-  $('openOnDevice').scrollIntoView({ block: 'center' });
-}
-function focusOfflineSource() {
-  selectSource('offline');
-  const entry = document.querySelector('.local-offline-entry');
-  entry.open = true;
-  $('openOfflineModel').focus();
-  $('openOfflineModel').scrollIntoView({ block: 'center' });
-}
-$('guideFile').addEventListener('click', focusFileSource);
-$('guideMic').addEventListener('click', focusMicrophoneSource);
-$('guideOffline').addEventListener('click', focusOfflineSource);
-$('guideImportSubtitles').addEventListener('click', () => $('importSubtitles').click());
-$('chooseFile').addEventListener('click', focusFileSource);
-$('chooseMicrophone').addEventListener('click', focusMicrophoneSource);
-$('chooseOffline').addEventListener('click', focusOfflineSource);
-selectSource('file');
 
 function showSubscriptionStatus(data) {
   const status = $('subtitleSubscriptionStatus');
@@ -1441,6 +1400,297 @@ function showSubscriptionStatus(data) {
   else status.textContent = '현재 구매 가능한 광고 제거 구독이 없습니다.';
 }
 
+function restoreDraftChoices(id) {
+  try {
+    const choices = JSON.parse(localStorage.getItem(FILE_CHOICES_KEY) || 'null');
+    return choices?.id === id ? choices : null;
+  } catch { return null; }
+}
+function rememberDraftChoices() {
+  try {
+    if (fileDraft) localStorage.setItem(FILE_CHOICES_KEY, JSON.stringify({ id: fileDraft.id, ...draftOptions }));
+    else localStorage.removeItem(FILE_CHOICES_KEY);
+  } catch {}
+}
+function assignFileDraft(next, keepChoices = false) {
+  if (!next?.id) {
+    fileDraft = null;
+    draftOptions = null;
+    fileKeyFailed = false;
+    return;
+  }
+  if (fileDraft?.id !== next.id) {
+    const previous = restoreDraftChoices(next.id) || (keepChoices ? draftOptions : null);
+    const mode = previous?.mode ?? fileGeneration.mode;
+    draftOptions = {
+      mode: ['local', 'personal'].includes(mode) ? mode : '',
+      translation: previous?.translation === 'personal' || (localTranslationTrial && previous?.translation === 'local') ? previous.translation : 'none',
+      source: Object.prototype.hasOwnProperty.call(languageNames, previous?.source) ? previous.source : savedSettings.sourceLanguage,
+      target: previous?.target && previous.target !== 'auto' && Object.prototype.hasOwnProperty.call(languageNames, previous.target)
+        ? previous.target : savedSettings.targetLanguage,
+    };
+    if (!keepChoices) fileKeyFailed = false;
+  }
+  fileDraft = next;
+}
+function draftSettings() {
+  return {
+    ...savedSettings,
+    transcriptionEngine: draftOptions.mode,
+    translationEngine: draftOptions.translation,
+    translate: draftOptions.translation !== 'none',
+    sourceLanguage: draftOptions.mode === 'local' ? fileGeneration.model?.language || 'auto' : draftOptions.source,
+    targetLanguage: draftOptions.target,
+  };
+}
+function syncTranslationAttribution() {
+  const visible = current?.settings?.translationEngine === 'local' && history.present.some(cue => cue.translated);
+  for (const slot of document.querySelectorAll('[data-translation-attribution]')) {
+    slot.hidden = !visible;
+    if (visible && !slot.firstChild) {
+      const badge = el('img', undefined, 'translation-attribution');
+      badge.src = 'google-translate-attribution.png';
+      badge.alt = 'powered by Google Translate';
+      slot.append(badge);
+    }
+  }
+}
+function validLocalPair(settings) {
+  return localTranslationLanguages.includes(settings.sourceLanguage) &&
+    localTranslationLanguages.includes(settings.targetLanguage) && settings.sourceLanguage !== settings.targetLanguage;
+}
+function translationModelState(settings) {
+  const key = JSON.stringify([fileDraft.id, settings.sourceLanguage, settings.targetLanguage]);
+  if (localModelCheck?.key === key) return localModelCheck;
+  const check = { key, pending: true, ready: false };
+  localModelCheck = check;
+  void nativeCall('checkLocalTranslation', { settings }).then(
+    ready => { check.ready = ready === true; },
+    () => { check.ready = false; }
+  ).finally(() => {
+    check.pending = false;
+    if (check === localModelCheck) syncFileDraft();
+  });
+  return check;
+}
+function renderRecentFiles() {
+  const bySource = new Map();
+  for (const job of jobs) {
+    if (!job.uri || !job.name || bySource.has(job.uri)) continue;
+    bySource.set(job.uri, job);
+    if (bySource.size === 5) break;
+  }
+  const entries = [...bySource.values()];
+  $('recentFiles').hidden = Boolean(fileDraft) || !entries.length;
+  const fingerprint = JSON.stringify(entries.map(job => [job.id, job.name, job.durationMs]));
+  if (fingerprint === recentFilesKey) return;
+  recentFilesKey = fingerprint;
+  $('recentFilesList').replaceChildren(...entries.map(job => button(
+    `${job.name} · ${formatDuration(job.durationMs)}`,
+    () => selectFileDraft('selectRecentFileDraft', { jobId: job.id })
+  )));
+}
+function syncFileDraft() {
+  renderRecentFiles();
+  $('fileDraft').hidden = !fileDraft;
+  const choose = $('pickVideo');
+  choose.classList.toggle('primary', !fileDraft);
+  $('pickVideoLabel').textContent = fileDraft?.needsReselect ? '같은 영상 다시 선택' : fileDraft ? '다른 영상 고르기' : '동영상 고르기';
+  for (const id of ['pickVideo', 'pickSourceFile']) {
+    if (!busyNodes.has($(id))) $(id).disabled = draftActionBusy;
+  }
+  if (!fileDraft) return;
+  const { mode, translation, source, target } = draftOptions;
+  const { model } = fileGeneration;
+  const cloudSpeech = mode === 'personal';
+  const cloudTranslation = translation === 'personal';
+  const needsKey = cloudSpeech || cloudTranslation;
+  const local = mode === 'local';
+  const localTranslation = localTranslationTrial && translation === 'local';
+  const pairValid = !localTranslation || validLocalPair(draftSettings());
+  const exceeds = fileDraft.durationMs > (local ? 3600000 : 10800000);
+  const localReady = !local || Boolean(model?.installed);
+  const keyReady = !needsKey || (connection.hasPersonalKey && !fileKeyFailed);
+  const canPrepare = mode && !fileDraft.needsReselect && !exceeds;
+  const translationCheck = localTranslation && localReady && canPrepare && pairValid ? translationModelState(draftSettings()) : null;
+  const translationReady = !localTranslation || translationCheck?.ready === true;
+  const setupLabel = !canPrepare ? '' : !localReady ? '언어 모델 준비'
+    : !pairValid ? '' : !keyReady ? (fileKeyFailed ? '키 다시 등록' : '키 등록 및 연결 확인')
+    : translationCheck && !translationReady && !translationCheck.pending ? '번역 언어 모델 받기' : '';
+
+  $('fileDraftHeading').textContent = fileDraft.name;
+  $('fileDraftDuration').textContent = formatDuration(fileDraft.durationMs);
+  $('draftLocal').checked = local;
+  $('draftPersonal').checked = cloudSpeech;
+  $('draftTranscription').disabled = draftActionBusy;
+  $('draftLocalModels').hidden = !local || !localReady;
+  $('draftLocalTranslation').hidden = !localTranslationTrial;
+  $('draftLocalTranslation').disabled = !localTranslationTrial;
+  $('draftTranslation').value = translation;
+  $('draftTarget').value = target;
+  $('draftSource').value = source;
+  $('draftTargetRow').hidden = translation === 'none';
+  $('draftAdvanced').hidden = !needsKey;
+  $('draftSourceRow').hidden = !cloudSpeech || !localTranslation;
+  for (const option of $('draftTarget').options) option.disabled = localTranslation && !localTranslationLanguages.includes(option.value);
+  for (const option of $('draftSource').options) option.disabled = localTranslation && option.value !== 'auto' && !localTranslationLanguages.includes(option.value);
+  for (const id of ['draftTranslation', 'draftTarget', 'draftSource']) $(id).disabled = draftActionBusy;
+
+  $('draftTransfer').hidden = !needsKey;
+  $('draftTransfer').textContent = needsKey
+    ? `${cloudSpeech && cloudTranslation ? '추출한 오디오와 번역용 자막' : cloudSpeech ? '추출한 오디오' : '번역용 자막'}을 OpenAI로 보냅니다. API 요금은 별도입니다.`
+    : '';
+  const guidance = fileDraft.needsReselect ? '원본을 읽을 수 없습니다. 같은 영상을 다시 선택해 주세요.'
+    : !mode ? '음성 인식 방식을 선택해 주세요.'
+    : exceeds ? (local ? '기기에서 인식할 수 있는 영상은 최대 60분입니다.' : 'GPT API로 인식할 수 있는 영상은 최대 3시간입니다.')
+    : !localReady ? '영상에서 말하는 언어의 모델을 준비해 주세요.'
+    : !pairValid ? '기기 번역은 한국어, 영어, 일본어 중 서로 다른 두 언어를 선택해 주세요.'
+    : !keyReady ? (fileKeyFailed ? '연결 확인에 실패했습니다. 키를 확인하거나 다시 등록해 주세요.' : 'OpenAI API 키를 등록해 주세요.')
+    : translationCheck?.pending ? '기기 번역 모델을 확인하고 있습니다.'
+    : localTranslation && !translationReady ? 'Wi‑Fi에서 번역 언어 모델을 받아 주세요.'
+    : fileDraft.requiresCopy ? '시작할 때 영상 사본의 저장을 확인합니다.'
+    : local ? `${model.label} 모델을 사용해 기기에서 음성을 인식합니다.` : '';
+  if ($('draftReadiness').textContent !== guidance) $('draftReadiness').textContent = guidance;
+  $('draftSetup').hidden = !setupLabel;
+  $('draftSetup').textContent = setupLabel;
+  $('draftSetup').disabled = draftActionBusy;
+  $('draftKeyPage').hidden = !setupLabel || !localReady || keyReady;
+  $('draftKeyCheck').hidden = !setupLabel || !localReady || keyReady || !fileKeyFailed || !connection.hasPersonalKey;
+  $('draftKeyCheck').disabled = draftActionBusy;
+  $('startFileDraft').hidden = Boolean(setupLabel);
+  $('startFileDraft').textContent = localTranslation ? '자막 만들고 Google Translate로 번역' : '자막 만들기';
+  $('startFileDraft').disabled = draftActionBusy || !canPrepare || !localReady || !keyReady || !pairValid || !translationReady;
+}
+async function withDraftAction(action) {
+  if (draftActionBusy) return;
+  draftActionBusy = true;
+  syncFileDraft();
+  try { return await action(); }
+  finally { draftActionBusy = false; syncFileDraft(); }
+}
+async function selectFileDraft(method, params) {
+  await withDraftAction(async () => {
+    const onScreen = navigationRevision;
+    const selected = await nativeCall(method, params);
+    if (!selected?.fileDraft) return;
+    draftRevision += 1;
+    assignFileDraft(selected.fileDraft, Boolean(fileDraft));
+    rememberDraftChoices();
+    syncFileDraft();
+    if (onScreen === navigationRevision && view === 'video') $('fileDraftHeading').focus();
+  });
+}
+async function runDraftKeyCheck(method) {
+  const id = fileDraft?.id;
+  const navigation = navigationRevision;
+  try {
+    const checked = await nativeCall(method, { settings: draftSettings() });
+    if (checked && fileDraft?.id === id) fileKeyFailed = false;
+  } catch (error) {
+    if (fileDraft?.id === id) fileKeyFailed = true;
+    throw error;
+  } finally {
+    await refresh();
+    if (fileDraft?.id === id && view === 'video' && navigation === navigationRevision) $('fileDraftHeading').focus();
+  }
+}
+async function prepareDraftRequirement() {
+  await withDraftAction(async () => {
+    if (draftOptions.mode === 'local' && !fileGeneration.model?.installed) {
+      await chooseDraftLocalModel();
+    } else if ((draftOptions.mode === 'personal' || draftOptions.translation === 'personal') && (!connection.hasPersonalKey || fileKeyFailed)) {
+      await runDraftKeyCheck('registerPersonalKey');
+    } else if (draftOptions.translation === 'local' && localTranslationTrial && localModelCheck) {
+      const checked = localModelCheck;
+      checked.pending = true;
+      syncFileDraft();
+      try { checked.ready = await nativeCall('prepareLocalTranslation', { settings: draftSettings() }) === true; }
+      finally { checked.pending = false; }
+    }
+  });
+}
+async function chooseDraftLocalModel() {
+  await nativeCall('openLocalModelManager');
+  await refresh();
+  if (view === 'video' && fileDraft) $('fileDraftHeading').focus();
+}
+async function submitFileDraft() {
+  await withDraftAction(async () => {
+    const startedId = fileDraft.id;
+    const navigation = navigationRevision;
+    const result = await nativeCall('startFileDraft', { draftId: startedId, mode: draftOptions.mode, settings: draftSettings() });
+    if (!result?.local && !result?.job?.id) return;
+    if (fileDraft?.id === startedId) {
+      draftRevision += 1;
+      assignFileDraft(null);
+      rememberDraftChoices();
+    }
+    if (result.job?.id && navigation === navigationRevision) {
+      await refresh();
+      if (navigation !== navigationRevision) return;
+      await show('jobs');
+      focusJob(result.job.id);
+      if (result.started === false || ['paused', 'error'].includes(result.job.status)) {
+        message(result.startError || '작업을 저장했습니다. 작업 화면에서 상태를 확인하고 이어해 주세요.', true);
+      } else {
+        message('자막 만들기를 시작했습니다.');
+      }
+    }
+  });
+}
+function renderVideoFolder(result) {
+  const folderName = result?.folderName || '';
+  const items = result?.items ?? [];
+  $('folderQueryRow').hidden = !folderName;
+  $('pickVideoFolder').textContent = folderName ? '다른 폴더 고르기' : '폴더 고르기';
+  $('folderStatus').textContent = !folderName ? '검색할 폴더를 고르세요.'
+    : items.length ? `${folderName} · 영상 ${items.length}개 표시${result.hasMore ? ' · 파일명으로 검색 범위를 좁혀 주세요.' : ''}`
+    : `${folderName} · 검색된 영상이 없습니다.`;
+  $('folderVideos').replaceChildren(...items.map(item => button(
+    item.name, () => selectFileDraft('selectFolderFileDraft', { id: item.id })
+  )));
+}
+async function searchVideoFolder() {
+  const revision = ++folderSearchRevision;
+  try {
+    const result = await nativeCall('searchVideoFolder', { query: $('folderQuery').value.trim() });
+    if (revision === folderSearchRevision) renderVideoFolder(result);
+  } catch (error) {
+    if (revision === folderSearchRevision) $('folderStatus').textContent = error.message;
+  }
+}
+async function chooseVideoFolder() {
+  clearTimeout(folderSearchTimer);
+  const revision = ++folderSearchRevision;
+  const result = await nativeCall('pickVideoFolder');
+  if (revision !== folderSearchRevision || !result) return;
+  $('folderQuery').value = '';
+  renderVideoFolder(result);
+  if (!$('folderQueryRow').hidden) $('folderQuery').focus();
+}
+$('videoFolder').addEventListener('toggle', () => {
+  if ($('videoFolder').open) void searchVideoFolder();
+});
+$('folderQuery').addEventListener('input', () => {
+  clearTimeout(folderSearchTimer);
+  folderSearchRevision += 1;
+  folderSearchTimer = setTimeout(searchVideoFolder, 250);
+});
+const optionFor = (code, label) => new Option(label, code);
+for (const [code, label] of Object.entries(languageNames)) {
+  $('draftSource').add(optionFor(code, label));
+  if (code !== 'auto') $('draftTarget').add(optionFor(code, label));
+}
+$('fileDraft').addEventListener('change', (event) => {
+  if (!draftOptions || draftActionBusy) return;
+  const property = ({ draftLocal: 'mode', draftPersonal: 'mode', draftTranslation: 'translation', draftSource: 'source', draftTarget: 'target' })[event.target.id];
+  if (!property) return;
+  draftOptions[property] = event.target.value;
+  if (property === 'mode' || property === 'translation') fileKeyFailed = false;
+  rememberDraftChoices();
+  syncFileDraft();
+});
+
 async function pickCloudVideo(cloudMode) {
   const navigation = navigationRevision;
   await flushSave();
@@ -1457,8 +1707,7 @@ async function pickCloudVideo(cloudMode) {
 for (const [id, action] of Object.entries({
   startNewJob: () => show('video'),
   navVideo: () => show('video'), navJobs: () => show('jobs'), navResults: () => show('results'), navSettings: () => show('settings'),
-  openConnection: openFileAction, openDefaultSettings: () => openSettings('defaultSettings'),
-  changeFileGeneration: () => openSettings('fileGenerationSettings'),
+  openDefaultSettings: () => openSettings('defaultSettings'),
   fileGenerationModel: () => nativeCall('openLocalModelManager'),
   fileGenerationApi: openPersonalFileSettings,
   fileGenerationUsePersonal: () => changeConnection(async () => {
@@ -1473,14 +1722,14 @@ for (const [id, action] of Object.entries({
   resultPreview: () => previewAt(0), editResult: () => show('editor'),
   prevJobs: () => { jobsPage -= 1; renderJobs(); $('jobsHeading').scrollIntoView({ block: 'start' }); },
   nextJobs: () => { jobsPage += 1; renderJobs(); $('jobsHeading').scrollIntoView({ block: 'start' }); },
-  pickVideo: async () => {
-    if (fileGeneration.mode === 'local') {
-      await flushSave();
-      await nativeCall('pickLocalVideo');
-    } else if (fileGeneration.mode === 'personal') {
-      await pickCloudVideo('personal');
-    }
-  },
+  pickVideo: () => selectFileDraft('pickFileDraft', { kind: 'video' }),
+  pickSourceFile: () => selectFileDraft('pickFileDraft', { kind: 'file' }),
+  pickVideoFolder: chooseVideoFolder,
+  draftSetup: prepareDraftRequirement,
+  draftLocalModels: () => withDraftAction(chooseDraftLocalModel),
+  draftKeyPage: () => nativeCall('openApiKeyPage'),
+  draftKeyCheck: () => withDraftAction(() => runDraftKeyCheck('checkPersonalFileKey')),
+  startFileDraft: submitFileDraft,
   pickRelayVideo: () => pickCloudVideo('relay'),
   dismissMessage: () => message(''),
   discardSettings: () => { hydrateSettings(savedSettings); settingsTouched = false; $('discardSettings').disabled = true; $('settingsStatus').textContent = '변경을 취소하고 저장된 설정을 불러왔습니다.'; },

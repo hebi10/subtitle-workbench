@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { seedPreparedJob } from './prepared-job-fixture.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -205,10 +206,11 @@ regression('job history renders four cards per page and polling preserves the se
 // Catches preparation controls growing the job list or start/resume targeting the wrong prepared job.
 regression('prepared jobs remain bounded in video and start routes into job progress', async (page) => {
   await page.locator('#navVideo').click();
-  await page.locator('#pickVideo').click();
+  await seedPreparedJob(page);
   await page.locator('#preparedJobs .job[data-job-id="ready-1"]').waitFor();
-  await page.locator('#pickVideo').click();
-  await page.locator('#preparedJobs .job[data-job-id="ready-2"]').waitFor();
+  await seedPreparedJob(page, 2);
+  await page.locator('#preparedJobSelector option[value="ready-2"]').waitFor({ state: 'attached' });
+  await page.locator('#preparedJobSelector').selectOption('ready-2');
   assert.equal(await page.locator('#preparedJobs .job').count(), 1);
   await page.locator('#preparedJobSelector').selectOption('ready-1');
   await page.locator('#navJobs').click();
@@ -248,27 +250,23 @@ regression('settings and editor tools start collapsed but retain access to their
   assert.equal(await page.locator('.cue-summary[aria-expanded="true"]').locator('..').getAttribute('data-index'), '26');
 });
 
-// Catches first-run users being stranded before choosing a file generation mode or leaving an empty result screen.
-regression('first run opens generation setup and empty results route to adding a video', async (page) => {
+// Catches first-run users being stranded before they can select their media.
+regression('first run and empty results both give direct access to adding a video', async (page) => {
   await page.addInitScript(() => { window.mockNative.hasKey = false; window.mockNative.jobs = []; });
   await page.reload();
   await page.locator('#videoView').waitFor({ state: 'visible' });
-  assert.equal(await page.locator('#pickVideo').isDisabled(), true);
-  assert.match(await page.locator('#openConnection').innerText(), /생성 방식 선택/);
-  await page.locator('#openConnection').click();
-  assert.equal(await page.locator('#fileGenerationLocal').isVisible(), true);
-  await page.locator('#fileGenerationPersonal').check();
-  await page.locator('#fileGenerationApi').click();
-  assert.equal(await page.locator('#apiSettings').getAttribute('open'), '');
-  assert.equal(await page.locator('#apiKey').isVisible(), true);
-  assert.equal(await page.locator('#defaultSettings').getAttribute('open'), null);
+  assert.equal(await page.locator('#pickVideo').isEnabled(), true);
+  assert.equal(await page.locator('#settingsView').isVisible(), false);
   await page.locator('#navResults').click();
   await page.locator('#resultEmpty').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#exportSection').isVisible(), false);
   await page.locator('#openResultVideo').click();
   await page.locator('#videoView').waitFor({ state: 'visible' });
-  assert.match(await page.locator('#openConnection').innerText(), /API 키 설정/);
-  assert.equal(await page.locator('#pickVideo').isVisible(), false);
+  await page.locator('#pickVideo').click();
+  await page.locator('#fileDraft').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#startFileDraft').isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.mockNative.calls.some(call =>
+    ['registerPersonalKey', 'checkConnection', 'startFileDraft'].includes(call.method))), false);
 });
 
 // Catches a pending result load reopening an obsolete destination after the user selects another tab.

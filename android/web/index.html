@@ -20,71 +20,81 @@
   <main>
     <div id="messageBar" class="message-bar" hidden><p id="appMessage" class="message" role="status" hidden></p><button id="dismissMessage" type="button" aria-label="알림 닫기">닫기</button></div>
     <section id="videoView" aria-labelledby="videoHeading" hidden>
-      <div class="section-heading"><div><p class="page-kicker">01 / NEW TASK</p><h2 id="videoHeading">새 자막 작업</h2></div></div>
-      <p class="page-description">영상·음성 파일이나 마이크에서 자막을 만드세요.</p>
-      <section id="firstRunGuide" class="es2-state-panel first-run-guide" aria-labelledby="firstRunGuideHeading" hidden>
-        <div class="first-run-heading"><span class="first-run-mark es-icon es-icon--video" aria-hidden="true"></span><h3 id="firstRunGuideHeading" class="es2-section-title">자막라인에 오신 것을 환영합니다</h3></div>
-        <p class="es2-supporting-text">영상과 음성을 자막으로 만들고, 번역과 편집을 할 수 있습니다. 시작할 작업을 선택하세요.</p>
-        <div class="es2-action-row first-run-actions" role="group" aria-label="처음 사용할 작업 방식">
-          <button id="guideFile" type="button" aria-pressed="false"><strong>영상·음성 파일</strong><span>로컬 AI 또는 개인 API</span></button>
-          <button id="guideMic" type="button" aria-pressed="false"><strong>마이크 인식</strong><span>기기 인식은 API 불필요</span></button>
-          <button id="guideOffline" type="button" aria-pressed="false"><strong>로컬 모델 관리</strong><span>파일 인식에 사용할 언어</span></button>
-        </div>
-        <details class="first-run-requirements">
-          <summary>작업 방식별 연결 안내</summary>
-          <p class="es2-supporting-text">파일 자막은 설치된 로컬 AI 모델 또는 개인 OpenAI API로 만듭니다. 개인 API는 별도 사용료가 발생합니다. 기기 마이크와 설치된 로컬 모델은 개인 API 없이 이용할 수 있습니다. 모델 다운로드에는 인터넷이 필요합니다.</p>
-          <p class="es2-supporting-text">이미 SRT·VTT·JSON이 있다면 인식 없이 바로 편집할 수 있습니다.</p>
-          <button id="guideImportSubtitles" type="button">기존 자막 불러오기</button>
-        </details>
-        <button id="dismissFirstRunGuide" class="primary" type="button" aria-label="처음 사용 안내 닫기">안내 확인</button>
-      </section>
-      <section id="sourceChoices" class="source-choices" aria-labelledby="sourceChoicesHeading">
-        <h3 id="sourceChoicesHeading">작업 방식 선택</h3>
-        <div class="source-choice-grid">
-          <button id="chooseFile" type="button" data-state="missing" aria-pressed="false"><strong>영상·음성 파일</strong><span id="chooseFileStatus">생성 방식 확인 중</span></button>
-          <button id="chooseMicrophone" type="button" aria-pressed="false"><strong>마이크 인식</strong><span>기기 인식은 개인 API 불필요</span></button>
-          <button id="chooseOffline" type="button" aria-pressed="false"><strong>로컬 모델 관리</strong><span>언어 모델 설치·삭제</span></button>
-        </div>
-      </section>
-      <section class="file-source es2-input-primary" aria-labelledby="fileSourceHeading">
-        <div class="source-heading">
-          <div><p class="source-kicker">01 / FILE</p><h3 id="fileSourceHeading">파일에서 자막 만들기</h3></div>
-          <span id="fileCapacity" class="source-capacity" hidden></span>
-        </div>
+      <div class="section-heading"><h2 id="videoHeading">동영상으로 자막 만들기</h2></div>
+      <section class="file-source es2-input-primary" aria-labelledby="videoHeading">
         <div class="start-actions">
-          <button id="pickVideo" class="primary" type="button" aria-describedby="connectionSummary" disabled hidden><span class="es-icon es-icon--video" aria-hidden="true"></span><span>영상·음성 파일 선택</span></button>
-          <button id="openConnection" class="primary" type="button" aria-describedby="connectionSummary" disabled><span id="fileSetupAction">생성 방식 선택</span></button>
-          <button id="importSubtitles" type="button"><span class="es-icon es-icon--add" aria-hidden="true"></span><span>자막 불러오기</span></button>
+          <button id="pickVideo" class="primary" type="button"><span class="es-icon es-icon--video" aria-hidden="true"></span><span id="pickVideoLabel">동영상 고르기</span></button>
+          <button id="pickSourceFile" type="button">파일에서 찾기</button>
+          <button id="importSubtitles" type="button">기존 자막 불러오기</button>
         </div>
-        <p class="source-import-note">SRT·VTT·JSON은 API 없이 불러올 수 있습니다.</p>
-        <section id="connectionCard" class="connection-summary" aria-label="파일 자막 생성 방식" data-state="missing">
-          <div><h3 id="connectionHeading">기본 자막 생성 방식</h3><p id="connectionSummary" class="hint" role="status">설정을 확인하고 있습니다.</p><p id="keyHint" class="hint" hidden></p></div>
-          <button id="changeFileGeneration" type="button" hidden>방식 변경</button>
+        <section id="fileDraft" class="file-draft" aria-labelledby="fileDraftHeading" hidden>
+          <div class="file-draft-header">
+            <h3 id="fileDraftHeading" tabindex="-1"></h3>
+            <p id="fileDraftDuration" class="hint"></p>
+          </div>
+          <fieldset id="draftTranscription" class="draft-choice">
+            <legend>음성 인식</legend>
+            <p class="hint">영상의 말소리를 자막으로 만듭니다.</p>
+            <label><input id="draftLocal" type="radio" name="draftTranscription" value="local" /> 기기에서 (로컬 AI)</label>
+            <label><input id="draftPersonal" type="radio" name="draftTranscription" value="personal" /> GPT API</label>
+            <button id="draftLocalModels" type="button" hidden>인식 언어 바꾸기</button>
+          </fieldset>
+          <div class="draft-choice">
+            <label for="draftTranslation">번역</label>
+            <select id="draftTranslation">
+              <option value="none">안 함</option>
+              <option value="personal">GPT API</option>
+              <option id="draftLocalTranslation" value="local" hidden disabled>기기에서 (Google Translate)</option>
+            </select>
+            <label id="draftSourceRow" for="draftSource" hidden>영상에서 말하는 언어<select id="draftSource"></select></label>
+            <label id="draftTargetRow" for="draftTarget" hidden>번역할 언어<select id="draftTarget"></select></label>
+          </div>
+          <p id="draftTransfer" class="hint" hidden></p>
+          <p id="draftReadiness" class="hint" role="status"></p>
+          <div class="draft-actions">
+            <button id="draftSetup" type="button" class="primary" hidden></button>
+            <button id="draftKeyCheck" type="button" hidden>연결 다시 확인</button>
+            <button id="draftKeyPage" type="button" hidden>키 발급 페이지</button>
+            <button id="startFileDraft" type="button" class="primary" disabled>자막 만들기</button>
+          </div>
+          <details id="draftAdvanced" hidden>
+            <summary>고급 설정</summary>
+            <button id="openDefaultSettings" type="button">기본 모델 설정</button>
+          </details>
         </section>
-        <p id="cloudTransmissionNotice" class="job-ready-note" hidden></p>
-        <div id="fileCloudDefaults" class="default-summary"><p id="videoSettingsSummary" class="hint"></p><button id="openDefaultSettings" type="button">기본 설정</button></div>
+        <section id="recentFiles" class="file-draft" aria-labelledby="recentFilesHeading" hidden>
+          <h3 id="recentFilesHeading">최근 작업 영상</h3>
+          <div id="recentFilesList" class="recent-files-list"></div>
+        </section>
+        <details id="videoFolder" class="file-draft">
+          <summary>폴더에서 영상 검색</summary>
+          <button id="pickVideoFolder" type="button">폴더 고르기</button>
+          <label id="folderQueryRow" for="folderQuery" hidden>파일명 검색<input id="folderQuery" type="search" autocomplete="off" maxlength="120" /></label>
+          <p id="folderStatus" class="hint" role="status"></p>
+          <div id="folderVideos" class="recent-files-list"></div>
+        </details>
         <h4 id="preparedJobsHeading" class="prepared-jobs-heading" hidden>준비된 작업</h4>
         <label id="preparedJobLabel" class="job-selector" hidden>준비할 영상<select id="preparedJobSelector"></select></label>
-        <div id="preparedJobs" class="job-list"><p class="empty">영상을 선택하면 여기에서 생성을 준비합니다.</p></div>
+        <div id="preparedJobs" class="job-list" hidden></div>
       </section>
       <div class="es2-input-options">
-        <section class="microphone-source" aria-labelledby="microphoneHeading">
-          <div class="source-heading"><div><p class="source-kicker">02 / MICROPHONE</p><h3 id="microphoneHeading">마이크 자막</h3></div></div>
+        <details id="microphoneOptions" class="microphone-source">
+          <summary id="microphoneHeading">마이크 자막</summary>
           <p class="source-description">기기 인식은 개인 API 없이, GPT 실시간 인식은 연결 후 이용합니다.</p>
           <div class="microphone-entries">
             <div class="local-caption-entry"><p class="source-prerequisite">기기 인식 · OpenAI API 불필요</p><button id="openOnDevice" type="button"><span class="es-icon es-icon--mic" aria-hidden="true"></span>온디바이스 마이크 자막</button><details class="source-help"><summary>지원 기기·인식 안내</summary><p class="hint">Android 12 이상에서 지원되는 기기 음성 인식 엔진을 사용하며, OpenAI API 키가 필요하지 않습니다.</p></details></div>
             <div class="local-caption-entry"><p id="cloudLiveEntryStatus" class="source-prerequisite" role="status">연결 정보 확인 중</p><button id="openCloudLive" type="button"><span class="es-icon es-icon--mic" aria-hidden="true"></span>GPT 실시간 마이크 자막</button><details class="source-help"><summary>전송·요금 상세 안내</summary><p id="cloudLiveNotice" class="hint">마이크 음성을 선택한 연결을 통해 OpenAI로 전송합니다. 인식 시작 전 전송 대상과 비용 안내를 확인하세요.</p></details></div>
           </div>
-        </section>
-        <section class="offline-source" aria-labelledby="offlineHeading">
-          <div class="source-heading"><div><p class="source-kicker">03 / OFFLINE</p><h3 id="offlineHeading">로컬 AI 모델</h3></div></div>
+        </details>
+        <details id="offlineOptions" class="offline-source">
+          <summary id="offlineHeading">로컬 AI 모델 관리</summary>
           <p class="source-description">모델 다운로드에는 인터넷이 필요하지만, 설치 후 인식은 기기 안에서 실행합니다.</p>
           <p id="localModelReadiness" class="source-prerequisite" role="status">모델 설치 필요 · 개인 API 불필요</p>
           <details class="local-offline-entry">
             <summary>언어 모델 다운로드 및 설치</summary>
             <div><p class="hint">Vosk 언어 모델을 앱에서 직접 다운로드합니다. 설치 후에는 API 키나 인터넷 없이 최대 60분 파일을 자막으로 만들 수 있습니다. 모델 크기는 약 42~87MB입니다.</p><button id="openOfflineModel" type="button">모델 관리</button></div>
           </details>
-        </section>
+        </details>
       </div>
     </section>
 
@@ -143,6 +153,7 @@
           <div class="result-heading"><h3 id="resultName" class="result-name"></h3><span id="resultStateBadge" class="result-state-badge" data-state="ready"></span></div>
           <p id="resultMeta" class="hint"></p>
           <p id="resultStatus" class="hint" role="status"></p>
+          <span data-translation-attribution hidden></span>
         </section>
         <p id="resultMediaStatus" class="result-media-status hint" role="status">연결된 원본 영상 상태를 확인합니다.</p>
         <div class="result-actions">
@@ -171,6 +182,7 @@
       <div class="section-heading"><div class="editor-title-row"><button id="backToJobs" type="button"><span class="es-icon es-icon--back" aria-hidden="true"></span>결과로</button><div><p class="page-kicker">03 / REVIEW</p><h2 id="editorHeading">자막 편집</h2></div></div><span id="cueCount"></span></div>
       <div class="editor-file-row">
         <p id="editorName" class="file-name"></p>
+        <span data-translation-attribution hidden></span>
         <button id="inlinePreview" type="button" disabled><span class="es-icon es-icon--video" aria-hidden="true"></span>영상 함께 보기</button>
       </div>
       <p id="readOnlyNote" class="hint" hidden>완료 전 작업은 조회와 부분 내보내기만 가능합니다. 생성이 완료되면 편집할 수 있습니다.</p>
