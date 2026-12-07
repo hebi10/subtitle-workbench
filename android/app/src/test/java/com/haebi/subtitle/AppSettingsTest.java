@@ -29,6 +29,27 @@ public class AppSettingsTest {
         assertThrows(IllegalArgumentException.class, () -> AppSettings.checked(new JSONObject().put("sttModel", "../unsafe")));
     }
 
+
+    @Test public void explicitTranslationEngineTakesPrecedenceAndLegacyBooleanSurvives() throws Exception {
+        JSONObject enabled = AppSettings.checked(new JSONObject().put("transcriptionEngine", "local")
+                .put("translationEngine", "personal").put("translate", false));
+        assertTrue(enabled.getBoolean("translate"));
+        assertEquals("local", enabled.getString("transcriptionEngine"));
+        assertEquals("personal", enabled.getString("translationEngine"));
+        assertTrue(AppSettings.requiresCloud(enabled));
+
+        JSONObject disabled = AppSettings.checked(new JSONObject().put("translationEngine", "none").put("translate", true));
+        assertFalse(disabled.getBoolean("translate"));
+        assertFalse(AppSettings.checked(new JSONObject().put("translate", false)).getBoolean("translate"));
+        JSONObject offline = AppSettings.checked(new JSONObject().put("transcriptionEngine", "local")
+                .put("translationEngine", "local").put("sourceLanguage", "ko").put("targetLanguage", "ja"));
+        assertFalse(AppSettings.requiresCloud(offline));
+        assertTrue(offline.getBoolean("translate"));
+        assertThrows(IllegalArgumentException.class, () -> AppSettings.checked(new JSONObject().put("translationEngine", "unknown")));
+        assertThrows(IllegalArgumentException.class, () -> AppSettings.checked(new JSONObject()
+                .put("translationEngine", "local").put("sourceLanguage", "auto").put("targetLanguage", "en")));
+    }
+
     @Test public void ordinaryValidationNeverChangesExistingJobModel() throws Exception {
         assertEquals("gpt-5.5", AppSettings.checked(new JSONObject().put("translationModel", "gpt-5.5"))
                 .getString("translationModel"));

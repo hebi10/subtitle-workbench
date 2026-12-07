@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
-import { join, resolve, extname } from 'node:path';
+import { join, resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -16,7 +16,7 @@ test('3-B web editor supports cue selection, filter reset, retained edits, media
     const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
     const assetPath = pathname.startsWith('/tests/assets/') ? pathname.slice('/tests'.length) : pathname;
     const filePath = resolve(root, '.' + assetPath);
-    if (!filePath.startsWith(root + '/') || pathname.includes('..')) {
+    if (!filePath.startsWith(root + sep) || pathname.includes('..')) {
       response.writeHead(404).end();
       return;
     }

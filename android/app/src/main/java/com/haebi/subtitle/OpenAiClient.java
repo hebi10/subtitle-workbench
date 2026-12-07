@@ -82,10 +82,14 @@ final class OpenAiClient {
     }
 
     JSONObject checkConnection(JSONObject settings) throws IOException, JSONException {
-        String translationModel = settings.optBoolean("translate", true) ? translationModel(settings) : "";
-        String transcriptionModel = AppSettings.transcriptionModel(settings);
-        checkModel(transcriptionModel);
-        if (!translationModel.isEmpty()) checkModel(translationModel);
+        String translationModel = AppSettings.PERSONAL.equals(AppSettings.translationEngine(settings)) ? translationModel(settings) : "";
+        String transcriptionModel = AppSettings.PERSONAL.equals(AppSettings.transcriptionEngine(settings))
+                ? AppSettings.transcriptionModel(settings) : "";
+        if (transcriptionModel.isEmpty() && translationModel.isEmpty()) {
+            throw new IllegalArgumentException("GPT API를 사용하는 작업을 선택해 주세요.");
+        }
+        if (!transcriptionModel.isEmpty()) checkModel(transcriptionModel);
+        if (!translationModel.isEmpty() && !translationModel.equals(transcriptionModel)) checkModel(translationModel);
         return new JSONObject().put("checkedAt", System.currentTimeMillis()).put("transcriptionModel", transcriptionModel)
             .put("translationModel", translationModel)
             .put("cloudMode", access.mode()).put("relayOrigin", access.isRelay() ? access.origin() : "")

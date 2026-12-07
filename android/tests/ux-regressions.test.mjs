@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { seedPreparedJob } from './prepared-job-fixture.mjs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -261,19 +262,49 @@ regression('unsaved global settings survive polling but only saved settings crea
   assert.equal(await page.locator('#advancedSettings').getAttribute('open'), '');
   await page.locator('#navVideo').click();
   await page.locator('#pickVideo').click();
-  await jobCard(page, 'ready-1').waitFor();
-  assert.deepEqual(await page.evaluate(() => window.mockNative.calls.find((call) => call.method === 'pickVideo').params.settings), {
-    sourceLanguage: 'en', sttModel: 'whisper-1', targetLanguage: 'ja', translate: true, translationModel: 'saved-model',
+  await page.locator('#fileDraft').waitFor();
+  await page.locator('#draftPersonal').check();
+  await page.locator('#draftTranslation').selectOption('personal');
+  await page.locator('#startFileDraft').click();
+  await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'startFileDraft'));
+  const { sourceLanguage, sttModel, targetLanguage, translationModel, translationEngine } =
+    await page.evaluate(() => window.mockNative.calls.find(call => call.method === 'startFileDraft').params.settings);
+  assert.deepEqual({ sourceLanguage, sttModel, targetLanguage, translationModel, translationEngine }, {
+    sourceLanguage: 'en', sttModel: 'whisper-1', targetLanguage: 'ja', translationModel: 'saved-model', translationEngine: 'personal',
   });
+  await page.locator('#jobsView').waitFor({ state: 'visible' });
   await page.locator('#navSettings').click();
+  await page.locator('#settingsView').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#translationModel').inputValue(), 'unsaved-model');
+  if (!(await page.locator('#defaultSettings').evaluate(node => node.open))) {
+    await page.locator('#defaultSettings > summary').click();
+  }
   await page.locator('#discardSettings').click();
   assert.equal(await page.locator('#translationModel').inputValue(), 'saved-model');
 });
 
-regression('prepared settings retain typed drafts, apply only to that job and can be discarded', async (page) => {
+regression('starting a file draft keeps a newer tab choice during the job refresh', async (page) => {
   await page.locator('#navVideo').click();
   await page.locator('#pickVideo').click();
+  await page.locator('#fileDraft').waitFor();
+  await page.locator('#draftPersonal').check();
+  await page.evaluate(() => { window.mockNative.methodDelays = { status: 700 }; });
+  await page.locator('#startFileDraft').click();
+  await page.waitForFunction(() => {
+    const { calls } = window.mockNative;
+    const start = calls.findIndex(call => call.method === 'startFileDraft');
+    return start >= 0 && calls.slice(start + 1).some(call => call.method === 'status');
+  });
+  await page.locator('#navSettings').click();
+  await page.locator('#settingsView').waitFor({ state: 'visible' });
+  await page.waitForFunction(() => !document.getElementById('pickVideo').disabled);
+  assert.equal(await page.locator('#settingsView').isVisible(), true);
+  assert.equal(await page.evaluate(() => window.mockNative.jobs.filter(job => job.id.startsWith('file-job-')).length), 1);
+});
+
+regression('prepared settings retain typed drafts, apply only to that job and can be discarded', async (page) => {
+  await page.locator('#navVideo').click();
+  await seedPreparedJob(page);
   const ready = jobCard(page, 'ready-1');
   await ready.waitFor();
   await ready.getByText('준비 설정 변경', { exact: true }).click();
@@ -307,7 +338,7 @@ regression('prepared settings retain typed drafts, apply only to that job and ca
 
 regression('prepared source replacement preserves the old job on cancel or failure and cancel requires confirmation', async (page) => {
   await page.locator('#navVideo').click();
-  await page.locator('#pickVideo').click();
+  await seedPreparedJob(page);
   const ready = jobCard(page, 'ready-1');
   await ready.waitFor();
   await ready.getByText('준비 설정 변경', { exact: true }).click();
@@ -343,7 +374,8 @@ regression('active jobs lead the home view, details stay collapsed and refresh p
   assert.equal(await inspection.getAttribute('open'), null);
   assert.equal(await active.locator('.job-details').isVisible(), false);
   await page.locator('#navVideo').click();
-  assert.ok(await page.locator('.connection-summary').evaluate((node) => node.getBoundingClientRect().height) < 160, 'connected API summary should leave space for work');
+  await assertInViewport(page.locator('#pickVideo'), 'the video action stays visible when the API is already connected');
+  assert.equal(await page.locator('#fileDraft').isVisible(), false);
   await page.locator('#navJobs').click();
   await inspection.locator('summary').click();
   await active.getByRole('button', { name: '자막 보기', exact: true }).focus();
@@ -475,7 +507,9 @@ regression('on-device microphone entry is independent of the API key and returns
     window.nativeEvent({ type: 'status' });
   });
   await page.locator('#navVideo').click();
-  await page.waitForFunction(() => document.getElementById('pickVideo').disabled);
+  await page.waitForFunction(() => document.getElementById('cloudLiveEntryStatus').textContent.includes('연결 필요'));
+  assert.equal(await page.locator('#pickVideo').isEnabled(), true);
+  await page.locator('#microphoneOptions > summary').click();
   assert.equal(await page.locator('#openOnDevice').isEnabled(), true);
   await page.locator('#openOnDevice').click();
   await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openOnDevice'));
@@ -496,6 +530,7 @@ regression('on-device microphone entry is independent of the API key and returns
 
 regression('GPT realtime microphone action opens a native paid session and restores its exported result', async (page) => {
   await page.locator('#navVideo').click();
+  await page.locator('#microphoneOptions > summary').click();
   await page.locator('#openCloudLive').click();
   await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openCloudLive'));
   await page.evaluate(() => {
@@ -586,6 +621,7 @@ regression('offline AI model manager is accessible with no API key and returns s
     window.nativeEvent({ type: 'status' });
   });
   await page.locator('#navVideo').click();
+  await page.locator('#offlineOptions > summary').click();
   await page.locator('.local-offline-entry > summary').click();
   await page.locator('#openOfflineModel').click();
   await page.waitForFunction(() => window.mockNative.calls.some(call => call.method === 'openLocalModelManager'));

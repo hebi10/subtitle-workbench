@@ -30,7 +30,7 @@ final class FileGenerationSettings {
         }
         OfflineModelCatalog.Spec model = model();
         return new JSONObject().put("mode", mode).put("model", model == null ? JSONObject.NULL :
-                new JSONObject().put("id", model.id).put("label", model.title)
+                new JSONObject().put("id", model.id).put("label", model.title).put("language", model.language)
                         .put("installed", installer.installedModel(model) != null));
     }
 

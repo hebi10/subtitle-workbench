@@ -15,6 +15,7 @@ import android.widget.Spinner;
 import android.widget.TextView;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.File;
 import java.util.Locale;
@@ -28,6 +29,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class OfflineVoskActivity extends Activity {
     static final String EXTRA_ENTRY = "entry", EXTRA_MODEL = "localModelId", EXTRA_CHANGE_METHOD = "changeGenerationMethod";
     static final String ENTRY_MODELS = "models", ENTRY_FILE = "file";
+    static final String EXTRA_DRAFT_ID = "fileDraftId", EXTRA_DRAFT_URI = "fileDraftUri",
+            EXTRA_DRAFT_NAME = "fileDraftName", EXTRA_DRAFT_DURATION = "fileDraftDuration",
+            EXTRA_DRAFT_SETTINGS = "fileDraftSettings";
     private static final int PICK_MEDIA = 603;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -35,6 +39,7 @@ public final class OfflineVoskActivity extends Activity {
     private OfflineModelInstaller installer;
     private FileGenerationSettings settings;
     private OfflineModelCatalog.Spec fileModel;
+    private JSONObject draftSettings;
     private boolean managerOnly, fileEntry;
     private Spinner selection;
     private LinearLayout workflow;
@@ -86,14 +91,27 @@ public final class OfflineVoskActivity extends Activity {
         managerOnly = ENTRY_MODELS.equals(entry);
         fileEntry = ENTRY_FILE.equals(entry);
         if (fileEntry) {
-            try { fileModel = OfflineModelCatalog.byId(getIntent().getStringExtra(EXTRA_MODEL)); }
-            catch (IllegalArgumentException error) { finish(); return; }
+            try {
+                fileModel = OfflineModelCatalog.byId(getIntent().getStringExtra(EXTRA_MODEL));
+                String options = getIntent().getStringExtra(EXTRA_DRAFT_SETTINGS);
+                if (options != null) draftSettings = new JSONObject(options);
+            } catch (Exception error) { finish(); return; }
         }
         createView();
         restoreWork(saved);
         if (fileEntry && saved == null) {
-            if (installer.installedModel(fileModel) != null) pickFile();
-            else status.setText("선택한 로컬 모델을 사용할 수 없습니다. 설정의 모델 관리에서 확인해 주세요.");
+            if (installer.installedModel(fileModel) == null) {
+                status.setText("선택한 로컬 모델을 사용할 수 없습니다. 설정의 모델 관리에서 확인해 주세요.");
+            } else if (draftSettings == null) {
+                pickFile();
+            } else {
+                sourceUri = Uri.parse(getIntent().getStringExtra(EXTRA_DRAFT_URI));
+                sourceName = getIntent().getStringExtra(EXTRA_DRAFT_NAME);
+                sourceDurationMs = getIntent().getLongExtra(EXTRA_DRAFT_DURATION, 0L);
+                if (sourceDurationMs <= 0 || !"content".equals(sourceUri.getScheme())) { finish(); return; }
+                showSelectedFile();
+                runTranscription();
+            }
         }
     }
 
@@ -488,8 +506,8 @@ public final class OfflineVoskActivity extends Activity {
         cancellable = true;
         switchMode.setVisibility(View.GONE);
         setBusy(true);
-        status.setText("AI가 음성을 분석하고 있습니다…");
-        showResultPreview("AI가 음성을 분석하고 있습니다…");
+        status.setText("음성을 받아쓰는 중입니다…");
+        showResultPreview("음성을 받아쓰는 중입니다…");
         worker.execute(() -> {
             try {
                 JSONArray transcript = new OfflineVoskTranscriber(getApplicationContext())
@@ -512,13 +530,21 @@ public final class OfflineVoskActivity extends Activity {
                     }
                     result = new LocalResult(source, name, durationMs, spec, transcript);
                     showTranscript();
+                    if (translatesDraft()) {
+                        setBusy(false);
+                        save();
+                    }
                 });
             } catch (InterruptedException error) {
                 transcriptionFailed("로컬 음성 인식을 중단했습니다. 처음부터 다시 시작할 수 있습니다.");
             } catch (Exception error) {
                 transcriptionFailed("로컬 음성 인식 실패: " + readable(error));
-            } finally { runOnUiThread(() -> { if (!destroyed) setBusy(false); }); }
+            } finally { runOnUiThread(() -> { if (!destroyed && saveJob == null) setBusy(false); }); }
         });
+    }
+
+    private boolean translatesDraft() {
+        return draftSettings != null && draftSettings.optBoolean("translate", false);
     }
 
     private void showTranscript() {
@@ -553,7 +579,15 @@ public final class OfflineVoskActivity extends Activity {
             try {
                 String id;
                 try (JobStore store = new JobStore(context)) {
-                    id = store.importOfflineCues(name, snapshot.cues, snapshot.source.toString(), snapshot.model, snapshot.durationMs);
+                    id = translatesDraft()
+                            ? store.importOfflineCues(name, snapshot.cues, snapshot.source.toString(), snapshot.model,
+                                    snapshot.durationMs, draftSettings)
+                            : store.importOfflineCues(name, snapshot.cues, snapshot.source.toString(), snapshot.model, snapshot.durationMs);
+                }
+                String draftId = getIntent().getStringExtra(EXTRA_DRAFT_ID);
+                if (draftId != null) {
+                    try { new FileDraftMedia(context).clear(draftId); }
+                    catch (RuntimeException ignored) { /* The saved job remains in the work list. */ }
                 }
                 pending.complete(id);
             } catch (Exception error) { pending.completeExceptionally(error); }
@@ -572,7 +606,12 @@ public final class OfflineVoskActivity extends Activity {
                 setBusy(false);
                 return;
             }
-            setResult(RESULT_OK, new Intent().putExtra("jobId", id));
+            if (translatesDraft()) {
+                try { JobService.start(this, id); }
+                catch (RuntimeException ignored) { /* A visible MainActivity can recover the durable queued translation. */ }
+            }
+            setResult(RESULT_OK, new Intent().putExtra("jobId", id)
+                    .putExtra(EXTRA_DRAFT_ID, getIntent().getStringExtra(EXTRA_DRAFT_ID)));
             finishing = true;
             finish();
         }));
@@ -611,6 +650,11 @@ public final class OfflineVoskActivity extends Activity {
     @Override protected void onDestroy() {
         destroyed = true;
         cancelled.set(true);
+        String draftId = getIntent().getStringExtra(EXTRA_DRAFT_ID);
+        if (!isChangingConfigurations() && draftId != null) {
+            if (saveJob == null) FileDraftMedia.releaseLocal(draftId);
+            else saveJob.whenComplete((id, error) -> FileDraftMedia.releaseLocal(draftId));
+        }
         if (saveJob == null) worker.shutdownNow();
         else worker.shutdown();
         super.onDestroy();

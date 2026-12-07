@@ -119,6 +119,35 @@ public class OpenAiClientTest {
         }
     }
 
+
+    @Test public void accessCheckRequestsOnlyTheSelectedCloudStage() throws Exception {
+        List<String> paths = new ArrayList<>();
+        OpenAiClient api = new OpenAiClient("fixture-key", new OpenAiClient.Cancellation(), path -> {
+            paths.add(path);
+            assertTrue(path.startsWith("/models/"));
+            String model = path.substring("/models/".length());
+            return new StubConnection(200, ("{\"id\":" + JSONObject.quote(model) + "}").getBytes(StandardCharsets.UTF_8));
+        });
+
+        JSONObject translationOnly = api.checkConnection(new JSONObject().put("transcriptionEngine", "local")
+                .put("translationEngine", "personal"));
+        assertEquals(List.of("/models/gpt-6-luna"), paths);
+        assertEquals("", translationOnly.getString("transcriptionModel"));
+        assertEquals("gpt-6-luna", translationOnly.getString("translationModel"));
+
+        paths.clear();
+        JSONObject deviceTranslation = api.checkConnection(new JSONObject().put("transcriptionEngine", "personal")
+                .put("translationEngine", "local").put("sourceLanguage", "ko").put("targetLanguage", "en"));
+        assertEquals(List.of("/models/whisper-1"), paths);
+        assertEquals("whisper-1", deviceTranslation.getString("transcriptionModel"));
+        assertEquals("", deviceTranslation.getString("translationModel"));
+
+        paths.clear();
+        assertThrows(IllegalArgumentException.class, () -> api.checkConnection(new JSONObject()
+                .put("transcriptionEngine", "local").put("translationEngine", "none")));
+        assertTrue(paths.isEmpty());
+    }
+
     @Test public void accessCheckRespectsSelectedTranscriptionModel() throws Exception {
         List<String> paths = new ArrayList<>();
         OpenAiClient api = new OpenAiClient("test-key", new OpenAiClient.Cancellation(), path -> {

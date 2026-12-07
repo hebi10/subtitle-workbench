@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { seedPreparedJob } from './prepared-job-fixture.mjs';
 import { createServer } from 'node:http';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -45,15 +46,16 @@ test('Android WebView UI with a mock native bridge', { skip: !process.env.PLAYWR
       window.mockNative.hasKey = false;
       window.nativeEvent({ type: 'status' });
     });
-    await page.waitForFunction(() => document.getElementById('pickVideo').disabled);
+    await page.waitForFunction(() => document.getElementById('cloudLiveEntryStatus').textContent.includes('연결 필요'));
     await page.locator('#navVideo').click();
-    assert.equal(await page.getByRole('button', { name: 'API 키 설정', exact: true }).isVisible(), true);
+    assert.equal(await page.locator('#pickVideo').isEnabled(), true);
     await page.locator('.job[data-job-id="partial-1"] details.job-inspection').evaluate((node) => { node.open = true; });
     assert.equal(await page.locator('.job[data-job-id="partial-1"]').locator('progress').getAttribute('value'), '12.5');
     assert.match(await page.locator('.job[data-job-id="partial-1"]').innerText(), /전사 3.*번역 2/);
     assert.match(await page.locator('.job[data-job-id="partial-1"]').innerText(), /2 \/ 5/);
     assert.match(await page.locator('.job[data-job-id="partial-1"]').innerText(), /original-model/);
-    await page.getByRole('button', { name: 'API 키 설정', exact: true }).click();
+    await page.locator('#navSettings').click();
+    await page.locator('#apiSettings > summary').click();
     await page.locator('#apiKey').fill('fixture-key');
     await page.getByRole('button', { name: 'API 키 암호화 저장', exact: true }).click();
     await page.waitForFunction(() => document.getElementById('apiKey').value === '');
@@ -97,7 +99,6 @@ test('Android WebView UI with a mock native bridge', { skip: !process.env.PLAYWR
     await page.locator('#targetLanguage').selectOption('ja');
     await page.locator('#advancedSettings').evaluate((node) => { node.open = true; });
     await page.locator('#translationModel').fill('fixture-model');
-    assert.match(await page.locator('#connectionSummary').textContent(), /인증 확인 별도/);
     await page.evaluate(() => window.nativeEvent({ type: 'status' }));
     await page.waitForFunction(() => !document.getElementById('pickVideo').disabled);
     assert.equal(await page.locator('#translationModel').inputValue(), 'fixture-model');
@@ -116,7 +117,7 @@ test('Android WebView UI with a mock native bridge', { skip: !process.env.PLAYWR
       await page.screenshot({ path: join(artifacts, `settings-${width}.png`), fullPage: true });
     }
     await page.locator('#navVideo').click();
-    await page.locator('#pickVideo').click();
+    await seedPreparedJob(page);
     await page.getByRole('button', { name: '생성 시작', exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.mockNative.calls.some((call) => call.method === 'resume')), false);
     await page.locator('#preparedJobs .job[data-job-id="ready-1"] details.job-inspection').evaluate((node) => { node.open = true; });

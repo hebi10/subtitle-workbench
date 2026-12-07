@@ -5,6 +5,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { seedPreparedJob } from './prepared-job-fixture.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -36,7 +37,7 @@ async function withNativeFixture(callback) {
   let browser;
   try {
     const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 }, locale: 'ko-KR', colorScheme: 'light',
     });
@@ -56,43 +57,28 @@ async function withNativeFixture(callback) {
   }
 }
 
-test('UI-10-A preserves each existing Native Bridge action and makes mode prerequisites explicit', async () => {
-  const [html, js, css] = await Promise.all([
-    readFile(join(root, 'android/web/index.html'), 'utf8'),
-    readFile(join(root, 'android/web/app.js'), 'utf8'),
-    readFile(join(root, 'android/web/styles.css'), 'utf8'),
-  ]);
+test('UI-10-A preserves task routes with source-first preparation', async () => {
+  const html = await readFile(join(root, 'android/web/index.html'), 'utf8');
   const view = html.slice(html.indexOf('<section id="videoView"'), html.indexOf('<section id="jobsView"'));
   for (const id of [
-    'firstRunGuide', 'guideFile', 'guideMic', 'guideOffline', 'dismissFirstRunGuide',
-    'sourceChoices', 'chooseFile', 'chooseMicrophone', 'chooseOffline',
-    'pickVideo', 'importSubtitles', 'openConnection', 'connectionSummary', 'videoSettingsSummary',
-    'preparedJobsHeading', 'preparedJobLabel', 'preparedJobs', 'openOnDevice', 'openCloudLive', 'openOfflineModel',
+    'pickVideo', 'pickSourceFile', 'importSubtitles', 'fileDraft',
+    'draftLocal', 'draftPersonal', 'draftTranslation', 'startFileDraft',
+    'preparedJobsHeading', 'preparedJobLabel', 'preparedJobs',
+    'openOnDevice', 'openCloudLive', 'openOfflineModel',
   ]) {
-    assert.equal((html.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1, id);
+    assert.equal((view.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1, id);
   }
-  assert.ok(view.indexOf('id="firstRunGuide"') < view.indexOf('id="sourceChoices"'));
+  assert.ok(view.indexOf('id="pickVideo"') < view.indexOf('id="fileDraft"'));
   assert.ok(view.indexOf('id="preparedJobs"') < view.indexOf('id="microphoneHeading"'));
-  assert.match(view, /id="firstRunGuide"[^>]*hidden/);
-  assert.match(view, /<details class="first-run-requirements">/);
-  assert.match(view, /개인 API 없이/);
-  assert.match(html, /id="pickRelayVideo"/);
-  assert.match(view, /SRT·VTT·JSON은 API 없이 불러올 수 있습니다/);
+  assert.match(view, /id="draftTranscription"[^>]*>/);
   assert.match(view, /모델 다운로드에는 인터넷이 필요/);
-  assert.match(css, /#videoView #firstRunGuide:not\(\[hidden\]\) \+ #sourceChoices\s*\{\s*display:\s*none/);
-  assert.match(js, /firstRunDismissed \|\| jobs\.length > 0/);
-  assert.match(js, /function selectSource\(mode\)/);
-  assert.match(js, /function focusFileSource\(\)[\s\S]*?if \(\$\('pickVideo'\)\.disabled\)/);
-  assert.match(js, /\$\('openOnDevice'\)\.focus\(\)/);
-  assert.match(js, /\$\('openOfflineModel'\)\.focus\(\)/);
-  assert.match(js, /\$\('preparedJobsHeading'\)\.hidden = prepared\.length === 0/);
-  assert.match(css, /#videoView \.first-run-actions button\[aria-pressed="true"\]/);
+  assert.match(html, /id="pickRelayVideo"/);
   for (const phrase of ['7일 보관', '이번 달 $2.34', 'whisper-small-kr', '161 MB']) {
     assert.ok(!view.includes(phrase), 'do not hardcode illustrative data: ' + phrase);
   }
 });
 
-test('UI-10-A first-use guide selects free paths without creating paid requests', { skip: !enabled }, async () => {
+test('UI-10-A first use opens both media selectors before requiring model or key setup', { skip: !enabled }, async () => {
   await withNativeFixture(async page => {
     await page.evaluate(() => {
       window.mockNative.jobs = [];
@@ -100,116 +86,56 @@ test('UI-10-A first-use guide selects free paths without creating paid requests'
       window.mockNative.keyCheck = null;
       window.nativeEvent({ type: 'status' });
     });
-    await page.waitForFunction(() => !document.querySelector('#firstRunGuide').hidden &&
-      document.querySelector('#pickVideo').disabled);
+    await page.waitForFunction(() => document.querySelector('#jobsSummary').textContent.includes('전체 0개'));
     await page.locator('#navVideo').click();
-    assert.equal(await page.locator('#firstRunGuide').isVisible(), true);
-    assert.equal(await page.locator('#sourceChoices').isVisible(), false);
-    assert.equal(await page.locator('.first-run-requirements').evaluate(x => x.open), false);
+    assert.equal(await page.locator('#fileDraft').isVisible(), false);
     assert.equal(await page.locator('#preparedJobsHeading').isVisible(), false);
     assert.equal(await page.locator('#importSubtitles').isEnabled(), true);
-    const welcomeAlignment = await page.locator('.first-run-heading').evaluate(node => {
-      const center = element => {
-        const { left, width } = element.getBoundingClientRect();
-        return left + width / 2;
-      };
-      return ['.first-run-mark', 'h3'].map(selector =>
-        Math.abs(center(node.querySelector(selector)) - center(node)));
-    });
-    assert.ok(welcomeAlignment.every(offset => offset <= 1), 'The welcome icon and title are centered');
     await mkdir(output, { recursive: true });
     await page.screenshot({ path: join(output, 'ui10a-first-use-light-390.png'), fullPage: true });
 
-    await page.locator('#guideMic').click();
-    assert.equal(await page.locator('#openOnDevice').evaluate(x => x === document.activeElement), true);
-    assert.equal(await page.locator('#guideMic').getAttribute('aria-pressed'), 'true');
-    assert.equal(await page.locator('.microphone-source').evaluate(x => x.classList.contains('source-selected')), true);
-    await page.locator('#guideOffline').click();
-    assert.equal(await page.locator('#openOfflineModel').evaluate(x => x === document.activeElement), true);
-    assert.equal(await page.locator('.local-offline-entry').evaluate(x => x.open), true);
-    assert.equal(await page.locator('#guideOffline').getAttribute('aria-pressed'), 'true');
-    assert.equal(await page.evaluate(() => window.mockNative.calls.some(x =>
-      ['openOnDevice', 'openCloudLive', 'openLocalModelManager', 'pickVideo'].includes(x.method))), false,
-      'mode selection changes focus, never starts transcription or media import');
-
-    await page.locator('#guideFile').click();
-    assert.equal(await page.locator('#settingsView').isVisible(), true,
-      'an unset generation mode opens the saved defaults before choosing a file');
-    assert.equal(await page.locator('#fileGenerationLocal').isVisible(), true);
-    assert.equal(await page.locator('#fileGenerationPersonal').isVisible(), true);
-    assert.equal(await page.evaluate(() => window.mockNative.calls.some(x => x.method === 'pickVideo')), false);
-    await page.locator('#navVideo').click();
-    await page.locator('#importSubtitles').click();
-    await page.waitForFunction(() => window.mockNative.calls.some(x => x.method === 'importSubtitles'));
-  });
-});
-
-test('SW-DESIGN-07-E dismisses optional first-use guidance without losing focus or task access', { skip: !enabled }, async () => {
-  await withNativeFixture(async page => {
-    const emptyJobs = async () => {
-      await page.evaluate(() => {
-        window.mockNative.jobs = [];
-        window.mockNative.hasPersonalKey = false;
-        window.mockNative.keyCheck = null;
-        window.nativeEvent({ type: 'status' });
-      });
-      await page.waitForFunction(() => document.querySelector('#jobsSummary').textContent.includes('전체 0개')
-        && document.querySelector('#pickVideo').disabled);
-      await page.locator('#navVideo').click();
-    };
-    await emptyJobs();
-    assert.equal(await page.locator('#firstRunGuide').isVisible(), true);
-    await page.locator('#guideMic').click();
-    await page.locator('#dismissFirstRunGuide').click();
-    assert.equal(await page.locator('#firstRunGuide').isVisible(), false);
-    assert.equal(await page.locator('#sourceChoices').isVisible(), true);
-    assert.equal(await page.locator('#chooseMicrophone').getAttribute('aria-pressed'), 'true');
-    assert.equal(await page.locator('#chooseMicrophone').evaluate(node => node === document.activeElement), true);
-    await page.locator('#chooseOffline').click();
-    assert.equal(await page.locator('#openOfflineModel').evaluate(node => node === document.activeElement), true);
-    await page.locator('#chooseFile').click();
-    assert.equal(await page.locator('#settingsView').isVisible(), true);
-    assert.equal(await page.locator('#fileGenerationLocal').isVisible(), true);
-    await page.locator('#navVideo').click();
-    assert.equal(await page.locator('#firstRunGuide').isVisible(), false);
-    assert.equal(await page.locator('#importSubtitles').isEnabled(), true);
-    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call =>
-      ['pickVideo', 'resume', 'openOnDevice', 'openCloudLive', 'openLocalModelManager', 'checkConnection'].includes(call.method))), false);
-    await page.reload();
-    await page.waitForFunction(() => window.mockNative?.calls.some(item => item.method === 'status'));
-    await emptyJobs();
-    assert.equal(await page.locator('#firstRunGuide').isVisible(), false, 'dismissal survives reload even without jobs');
-    assert.equal(await page.locator('#sourceChoices').isVisible(), true);
-    assert.equal(await page.locator('#importSubtitles').isEnabled(), true);
-    await page.locator('#chooseMicrophone').click();
-    assert.equal(await page.locator('#openOnDevice').evaluate(node => node === document.activeElement), true);
-    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call =>
-      ['pickVideo', 'resume', 'openOnDevice', 'openCloudLive', 'openLocalModelManager', 'checkConnection'].includes(call.method))), false);
-  });
-});
-
-test('UI-10-A returning user gets one source selector, real prepared jobs and responsive actions', { skip: !enabled }, async () => {
-  await withNativeFixture(async page => {
-    await page.locator('#navVideo').click();
-    assert.equal(await page.locator('#firstRunGuide').isVisible(), false);
-    assert.equal(await page.locator('#sourceChoices').isVisible(), true);
-    assert.equal(await page.locator('#chooseFile').getAttribute('aria-pressed'), 'true');
-    assert.equal(await page.locator('#pickVideo').isEnabled(), true);
-    assert.equal(await page.locator('#preparedJobsHeading').isVisible(), false);
-
-    await page.locator('#chooseOffline').click();
-    assert.equal(await page.locator('#chooseOffline').getAttribute('aria-pressed'), 'true');
-    assert.equal(await page.locator('#chooseFile').getAttribute('aria-pressed'), 'false');
-    assert.equal(await page.locator('#openOfflineModel').evaluate(x => x === document.activeElement), true);
-    await page.locator('#chooseMicrophone').click();
-    assert.equal(await page.locator('#openOnDevice').evaluate(x => x === document.activeElement), true);
-    await page.locator('#chooseFile').click();
-    assert.equal(await page.locator('#pickVideo').evaluate(x => x === document.activeElement), true);
-
     await page.locator('#pickVideo').click();
-    await page.waitForFunction(() => window.mockNative.calls.some(x => x.method === 'pickVideo') &&
-      !document.querySelector('#preparedJobsHeading').hidden);
-    assert.equal(await page.locator('#preparedJobsHeading').isVisible(), true);
+    await page.waitForFunction(() => window.mockNative.calls.some(call =>
+      call.method === 'pickFileDraft' && call.params.kind === 'video'));
+    await page.locator('#fileDraft').waitFor();
+    await page.locator('#pickSourceFile').click();
+    await page.waitForFunction(() => window.mockNative.calls.some(call =>
+      call.method === 'pickFileDraft' && call.params.kind === 'file'));
+    assert.equal(await page.locator('#settingsView').isVisible(), false);
+    assert.equal(await page.evaluate(() => window.mockNative.calls.some(call =>
+      ['checkConnection', 'registerPersonalKey', 'startFileDraft', 'resume'].includes(call.method))), false);
+  });
+});
+
+test('UI-10-A opening optional actions or reloading does not start work', { skip: !enabled }, async () => {
+  await withNativeFixture(async page => {
+    for (let visit = 0; visit < 2; visit++) {
+      await page.locator('#navVideo').click();
+      assert.equal(await page.locator('#pickVideo').isEnabled(), true);
+      assert.equal(await page.locator('#importSubtitles').isEnabled(), true);
+      assert.equal(await page.locator('#openOnDevice').isVisible(), false);
+      await page.locator('#microphoneOptions > summary').click();
+      assert.equal(await page.locator('#openOnDevice').isVisible(), true);
+      await page.locator('#offlineOptions > summary').click();
+      await page.locator('#offlineOptions .local-offline-entry > summary').click();
+      assert.equal(await page.locator('#openOfflineModel').isVisible(), true);
+      assert.equal(await page.evaluate(() => window.mockNative.calls.some(call =>
+        ['pickFileDraft', 'startFileDraft', 'resume', 'openOnDevice', 'openCloudLive',
+          'openLocalModelManager', 'checkConnection'].includes(call.method))), false);
+      if (visit === 0) {
+        await page.reload();
+        await page.waitForFunction(() => window.mockNative?.calls.some(item => item.method === 'status'));
+      }
+    }
+  });
+});
+
+test('UI-10-A returning user sees stored prepared jobs and responsive actions', { skip: !enabled }, async () => {
+  await withNativeFixture(async page => {
+    await page.locator('#navVideo').click();
+    assert.equal(await page.locator('#preparedJobsHeading').isVisible(), false);
+    await seedPreparedJob(page);
+    await page.locator('#preparedJobsHeading').waitFor({ state: 'visible' });
     assert.match(await page.locator('#preparedJobs').innerText(), /선택한 영상\.mp4/);
 
     await mkdir(output, { recursive: true });
@@ -220,26 +146,17 @@ test('UI-10-A returning user gets one source selector, real prepared jobs and re
         const geometry = await page.evaluate(() => ({
           viewport: innerWidth,
           doc: document.documentElement.scrollWidth,
-          actions: [...document.querySelectorAll('#videoView .source-choice-grid button')]
-            .map(x => ({ height: x.getBoundingClientRect().height, width: x.getBoundingClientRect().width })),
-          fileActions: ['pickVideo', 'importSubtitles'].map(id => {
+          fileActions: ['pickVideo', 'pickSourceFile', 'importSubtitles'].map(id => {
             const rect = document.getElementById(id).getBoundingClientRect();
-            return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, height: rect.height };
+            return { top: rect.top, bottom: rect.bottom, height: rect.height, width: rect.width };
           }),
         }));
         assert.ok(geometry.doc <= geometry.viewport + 1, width + '/' + theme + ': no horizontal overflow');
-        assert.ok(geometry.actions.every(x => x.height >= 48 && x.width > 0),
-          width + '/' + theme + ': source choices remain reachable');
-        const [pick, importFile] = geometry.fileActions;
-        assert.ok(geometry.fileActions.every(rect => rect.height >= 48),
-          width + '/' + theme + ': both file actions remain reachable');
-        if (width <= 390) {
-          assert.ok(importFile.top >= pick.bottom - 1 && Math.abs(pick.left - importFile.left) <= 1
-            && Math.abs(pick.right - importFile.right) <= 1, 'Phones keep separate full-width action rows');
-        } else {
-          assert.ok(Math.abs(pick.top - importFile.top) <= 1 && importFile.left >= pick.right - 1,
-            'File selection and subtitle import share one row on wider screens');
-        }
+        assert.ok(geometry.fileActions.every(rect => rect.height >= 48 && rect.width > 0),
+          width + '/' + theme + ': file actions remain reachable');
+        const [pick, ...secondary] = geometry.fileActions;
+        assert.ok(secondary.every(action => action.top >= pick.bottom - 1),
+          width + '/' + theme + ': the primary video entry comes before secondary actions');
         if (width === 390) {
           await page.screenshot({
             path: join(output, 'ui10a-returning-' + width + '-' + theme + '.png'), fullPage: true,

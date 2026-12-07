@@ -10,38 +10,19 @@ const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const require = createRequire(import.meta.url);
 const enabled = Boolean(process.env.PLAYWRIGHT_MODULE);
 
-test('2-A separates file, microphone, and Vosk without changing Native IDs', async () => {
-  const [html, css, js] = await Promise.all([
-    readFile(join(root, 'android/web/index.html'), 'utf8'),
-    readFile(join(root, 'android/web/styles.css'), 'utf8'),
-    readFile(join(root, 'android/web/app.js'), 'utf8'),
-  ]);
+test('2-A offers direct file actions and separate microphone and model access', async () => {
+  const html = await readFile(join(root, 'android/web/index.html'), 'utf8');
   const view = html.slice(html.indexOf('<section id="videoView"'), html.indexOf('<section id="jobsView"'));
   const file = view.indexOf('<section class="file-source');
-  const microphone = view.indexOf('<section class="microphone-source');
-  const offline = view.indexOf('<section class="offline-source');
-  assert.ok(file >= 0 && file < microphone && microphone < offline);
-  assert.ok(view.indexOf('id="preparedJobs"') < microphone);
-  assert.ok(view.indexOf('id="openOfflineModel"') > offline);
-  for (const id of ['videoView','videoHeading','firstRunGuide','fileSourceHeading','pickVideo','importSubtitles',
-    'connectionCard','connectionSummary','openConnection','keyHint','cloudTransmissionNotice',
-    'openDefaultSettings','videoSettingsSummary','preparedJobLabel','preparedJobs',
-    'microphoneHeading','openOnDevice','openCloudLive','cloudLiveNotice','offlineHeading','openOfflineModel']) {
-    assert.equal((html.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1, id);
+  const mic = view.indexOf('id="microphoneOptions"');
+  const model = view.indexOf('id="offlineOptions"');
+  assert.ok(file >= 0 && file < mic && mic < model);
+  for (const id of ['videoHeading', 'pickVideo', 'pickSourceFile', 'importSubtitles', 'fileDraft',
+    'preparedJobLabel', 'preparedJobs', 'openOnDevice', 'openCloudLive', 'cloudLiveNotice', 'openOfflineModel']) {
+    assert.equal((view.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1, id);
   }
-  assert.match(view, /id="fileSourceHeading">파일에서 자막 만들기/);
-  assert.match(view, /id="microphoneHeading">마이크 자막/);
-  assert.match(view, /id="connectionCard"[^>]*data-state="missing"/);
-  assert.match(js, /pickVideo/);
-  assert.match(css, /#videoView \.es2-input-options/);
-  assert.match(css, /#videoView \.offline-source/);
-  for (const id of ['sourceChoices', 'sourceChoicesHeading', 'chooseFile', 'chooseMicrophone',
-    'chooseOffline', 'chooseFileStatus', 'cloudLiveEntryStatus']) {
-    assert.equal((html.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1, id);
-  }
-  assert.ok(view.indexOf('id="sourceChoices"') < file);
-  assert.match(js, /\$\('chooseFileStatus'\)\.textContent/);
-  assert.match(css, /#videoView #firstRunGuide:not\(\[hidden\]\) \+ #sourceChoices/);
+  assert.ok(view.indexOf('id="pickVideo"') < view.indexOf('id="fileDraft"'));
+  assert.match(view, /id="draftTranslation"/);
 });
 
 test('fresh microphone attempts never reuse the recognizer that owned an earlier listener', async () => {
@@ -76,7 +57,7 @@ test('2-A real browser has usable file action, source cards and original native 
   const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
   let browser;
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light' });
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
@@ -84,22 +65,13 @@ test('2-A real browser has usable file action, source cards and original native 
     await page.goto('http://127.0.0.1:' + server.address().port + '/');
     await page.waitForFunction(() => window.mockNative?.calls.some(c => c.method === 'status') && document.querySelector('.job'));
     await page.locator('#navVideo').click();
-    assert.equal(await page.locator('#firstRunGuide').isVisible(), false, 'existing jobs hide onboarding');
-    assert.equal(await page.locator('#connectionCard').getAttribute('data-state'), 'saved');
-    assert.equal(await page.locator('#sourceChoices').isVisible(), true);
-    assert.match(await page.locator('#chooseFileStatus').innerText(), /개인 (OpenAI )?API|연결 저장됨/);
+    assert.equal(await page.locator('#pickVideo').isEnabled(), true);
+    assert.equal(await page.locator('#pickSourceFile').isEnabled(), true);
+    assert.equal(await page.locator('#fileDraft').isVisible(), false);
+    await page.locator('#microphoneOptions > summary').click();
+    assert.equal(await page.locator('#openOnDevice').isVisible(), true);
     assert.match(await page.locator('#cloudLiveEntryStatus').innerText(), /전송·요금/);
-    await page.locator('#chooseFile').click();
-    assert.equal(await page.locator('#pickVideo').evaluate(node => node === document.activeElement),
-      true, 'file choice moves focus to the existing enabled picker');
-    await page.locator('#chooseMicrophone').click();
-    assert.equal(await page.locator('#openOnDevice').evaluate(node => node === document.activeElement),
-      true, 'microphone choice focuses the API-free entry point');
-    await page.locator('#chooseOffline').click();
-    assert.equal(await page.locator('#videoView .local-offline-entry').getAttribute('open'), '',
-      'offline choice expands the existing Vosk controls');
-    assert.equal(await page.locator('#openOfflineModel').evaluate(node => node === document.activeElement),
-      true);
+    await page.locator('#microphoneOptions > summary').click();
     await mkdir(join(root, 'output/editorial-2-2a'), { recursive: true });
     for (const width of [320, 390, 800]) {
       for (const theme of ['light', 'dark']) {
@@ -121,12 +93,13 @@ test('2-A real browser has usable file action, source cards and original native 
         }
       }
     }
-    await page.locator('#changeFileGeneration').click();
+    await page.locator('#navSettings').click();
     assert.equal(await page.locator('#settingsView').isVisible(), true);
     assert.equal(await page.locator('#fileGenerationPersonal').isChecked(), true);
     await page.locator('#settingsOpenConnection').click();
     assert.equal(await page.locator('#apiSettings').evaluate(node => node.open), true);
     await page.locator('#navVideo').click();
+    await page.locator('#offlineOptions > summary').click();
     if (!(await page.locator('#videoView .local-offline-entry').evaluate(node => node.open))) {
       await page.locator('#videoView .local-offline-entry > summary').click();
     }
@@ -140,7 +113,7 @@ test('2-A real browser has usable file action, source cards and original native 
   }
 });
 
-test('UI-09-C directs first-use file setup to generation preferences while keeping import available', { skip: !enabled }, async () => {
+test('UI-09-C offers video and subtitle selection without a generation prerequisite', { skip: !enabled }, async () => {
   const routes = {
     '/': 'android/web/index.html', '/app.js': 'android/web/app.js',
     '/styles.css': 'android/web/styles.css', '/editorial-mark-white.png': 'android/web/editorial-mark-white.png',
@@ -160,7 +133,7 @@ test('UI-09-C directs first-use file setup to generation preferences while keepi
   let browser;
   try {
     const { chromium } = require(process.env.PLAYWRIGHT_MODULE);
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR' });
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
@@ -172,29 +145,15 @@ test('UI-09-C directs first-use file setup to generation preferences while keepi
       window.mockNative.hasKey = false;
       window.nativeEvent({ type: 'status' });
     });
-    await page.waitForFunction(() => document.querySelector('#pickVideo').disabled);
-    assert.match(await page.locator('#cloudLiveEntryStatus').innerText(), /연결 필요/);
-    assert.equal(await page.locator('#importSubtitles').isEnabled(), true, 'existing subtitle import is API-free');
-    assert.equal(await page.locator('#openOnDevice').isEnabled(), true, 'device microphone remains available');
-    assert.equal(await page.locator('#openOfflineModel').isEnabled(), true, 'Vosk management remains available');
-    await page.locator('#chooseFile').click();
-    await page.locator('#settingsView').waitFor({ state: 'visible' });
-    assert.equal(await page.locator('#fileGenerationLocal').isVisible(), true);
-    assert.equal(await page.locator('#fileGenerationPersonal').isVisible(), true);
-    assert.equal(await page.evaluate(() => window.mockNative.calls.some(c => c.method === 'pickVideo')),
-      false, 'a generation mode has to be chosen before launching the picker');
-    await page.locator('#navVideo').click();
-    await page.evaluate(() => {
-      window.mockNative.jobs.splice(0);
-      window.nativeEvent({ type: 'status' });
-    });
-    await page.locator('#firstRunGuide').waitFor({ state: 'visible' });
-    await page.locator('#firstRunGuide .first-run-requirements > summary').click();
-    await page.locator('#guideImportSubtitles').click();
+    await page.waitForFunction(() => document.querySelector('#cloudLiveEntryStatus').textContent.includes('연결 필요'));
+    for (const id of ['pickVideo', 'pickSourceFile', 'importSubtitles', 'openOnDevice', 'openOfflineModel']) {
+      assert.equal(await page.locator('#' + id).isEnabled(), true, id);
+    }
+    await page.locator('#importSubtitles').click();
     await page.waitForFunction(() => window.mockNative.calls.some(c => c.method === 'importSubtitles'));
     await page.locator('#editorView').waitFor({ state: 'visible' });
-    assert.equal(await page.evaluate(() => window.mockNative.calls.some(c => c.method === 'pickVideo')),
-      false, 'import is independent of cloud connection');
+    assert.equal(await page.evaluate(() => window.mockNative.calls.some(c =>
+      ['pickFileDraft', 'pickVideo', 'startFileDraft', 'resume', 'checkConnection'].includes(c.method))), false);
     await context.close();
   } finally {
     await browser?.close();

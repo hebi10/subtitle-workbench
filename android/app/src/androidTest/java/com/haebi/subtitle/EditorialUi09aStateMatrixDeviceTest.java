@@ -58,6 +58,7 @@ public final class EditorialUi09aStateMatrixDeviceTest {
         Uri media = null;
         try {
             media = createTestVideo(context);
+            FileDraftShareChecks.verify(context, media);
             String attached;
             try (ActivityScenario<MainActivity> scene = ActivityScenario.launch(MainActivity.class)) {
                 AtomicReference<WebView> reference = new AtomicReference<>();
@@ -69,15 +70,13 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                 waitFor(web, "Boolean(document.getElementById('jobsSummary').textContent.includes('전체 0개'))");
 
                 show(web, "navVideo", "videoView");
-                waitFor(web, "Boolean(!document.getElementById('firstRunGuide').hidden)");
+                waitFor(web, "Boolean(document.getElementById('pickVideo').getBoundingClientRect().height >= 48 && !document.getElementById('pickVideo').disabled)");
                 capture(context, "video-empty-" + label, web);
-                evaluate(web, "document.getElementById('dismissFirstRunGuide').click();true");
-                waitFor(web, "Boolean(document.getElementById('firstRunGuide').hidden && document.activeElement.id==='chooseFile')");
-                assertEquals("First-use dismissal preserves access to ordinary task choices", "true",
-                        evaluate(web, "(function(){const choices=document.getElementById('sourceChoices');" +
-                                "return getComputedStyle(choices).display!=='none' && " +
-                                "[...choices.querySelectorAll('button')].every(b=>b.getBoundingClientRect().height>=48) && " +
-                                "!document.getElementById('importSubtitles').disabled && document.documentElement.scrollWidth<=innerWidth+1;})()"));
+                assertEquals("First-use media and import actions remain accessible", "true",
+                        evaluate(web, "(function(){const ids=['pickVideo','pickSourceFile','importSubtitles'];" +
+                                "return ids.every(id=>{const button=document.getElementById(id);" +
+                                "return !button.disabled && button.getBoundingClientRect().height>=48;}) && " +
+                                "document.documentElement.scrollWidth<=innerWidth+1;})()"));
                 show(web, "navJobs", "jobsView");
                 capture(context, "jobs-empty-" + label, web);
 
@@ -116,7 +115,7 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                 evaluate(web, "document.getElementById('prevJobs').click();true");
 
                 show(web, "navVideo", "videoView");
-                waitFor(web, "document.getElementById('firstRunGuide').hidden && !document.getElementById('preparedJobsHeading').hidden");
+                waitFor(web, "!document.getElementById('pickVideo').disabled && !document.getElementById('preparedJobsHeading').hidden");
                 capture(context, "video-default-" + label, web);
                 evaluate(web, "document.querySelector('#preparedJobs .prepared-editor').open=true;document.getElementById('preparedJobs').scrollIntoView({block:'start'});true");
                 waitFor(web, "Boolean(document.querySelector('#preparedJobs .prepared-editor[open]'))");

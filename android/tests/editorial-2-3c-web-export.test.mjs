@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { mkdir, readFile } from 'node:fs/promises';
-import { resolve, join, extname } from 'node:path';
+import { resolve, join, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
@@ -17,7 +17,7 @@ test('3-C export keeps selected job, file formats, partial failure, real downloa
     const requestedPath = pathname === '/' ? '/index.html' : pathname;
     const assetPath = requestedPath.startsWith('/tests/assets/') ? requestedPath.slice('/tests'.length) : requestedPath;
     const filePath = resolve(root, '.' + assetPath);
-    if (!filePath.startsWith(root + '/') || pathname.includes('..')) {
+    if (!filePath.startsWith(root + sep) || pathname.includes('..')) {
       response.writeHead(404).end();
       return;
     }
