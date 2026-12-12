@@ -2,7 +2,6 @@ import { sortSubtitles, formatTimestamp, formatSrt, formatVtt, toSubtitleJson, s
 import { updateSubtitleTextAt, updateSubtitleTimingAt, updateSpeakerAt, canSplitSubtitle, splitSubtitleAt, mergeSubtitleWithNext } from '../shared/subtitle-editor.js';
 import { createEditHistory, commitEdit, undoEdit, redoEdit } from '../shared/edit-history.js';
 import { parseSubtitleFileText } from '../shared/subtitle-player.js';
-import { canPresentPlayUpdate, playUpdateActionLabel } from './play-update-policy.js';
 
 const $ = (id) => document.getElementById(id);
 const pending = new Map();
@@ -125,13 +124,15 @@ window.nativeEvent = (event) => {
   else if (event?.type === 'notice') message(event.message || '작업 상태가 변경되었습니다.');
   if (!document.hidden) void refresh();
 };
+let playUpdatePolicy;
 let playUpdateState = { action: '', busy: false, failed: false };
 let playUpdateRequest = false;
 let activeActions = 0;
 
 function canConfirmPlayUpdate() {
+  if (!playUpdatePolicy) return false;
   const input = document.activeElement?.matches('input, textarea, select, [contenteditable="true"]') === true;
-  return canPresentPlayUpdate({
+  return playUpdatePolicy.canPresentPlayUpdate({
     ready: initialViewSet,
     visible: !document.hidden,
     view,
@@ -145,8 +146,9 @@ function canConfirmPlayUpdate() {
 }
 
 function renderPlayUpdate() {
+  if (!playUpdatePolicy) return;
   const dialog = $('playUpdateDialog');
-  const buttonLabel = canConfirmPlayUpdate() ? playUpdateActionLabel(playUpdateState.action) : '';
+  const buttonLabel = canConfirmPlayUpdate() ? playUpdatePolicy.playUpdateActionLabel(playUpdateState.action) : '';
   const install = buttonLabel && playUpdateState.action === 'install';
   $('playUpdateInstall').hidden = !install;
   $('playUpdateInstallAction').disabled = playUpdateState.busy || playUpdateRequest;
@@ -1953,4 +1955,8 @@ window.addEventListener('resize', () => {
   keepFocusedEditorControlVisible();
 });
 updateFeedbackSpace();
-void refresh().then(() => nativeCall('playUpdate', { operation: 'ready' })).catch(() => {});
+void refresh().then(async () => {
+  if (window.location.href !== 'https://appassets.androidplatform.net/assets/web/index.html') return;
+  playUpdatePolicy = await import('./play-update-policy.js');
+  await nativeCall('playUpdate', { operation: 'ready' });
+}).catch(() => {});
