@@ -63,7 +63,7 @@ android {
 }
 
 tasks.register('syncWebAssets', Sync) {
-    from('../web') { include 'index.html', 'app.js', 'styles.css', 'editorial-mark-white.png', 'google-translate-attribution.png'; into 'web' }
+    from('../web') { include 'index.html', 'app.js', 'styles.css', 'editorial-mark-white.png', 'google-translate-attribution.png', 'play-update-policy.js'; into 'web' }
     from('../../src') {
         include 'core.js', 'subtitle-editor.js', 'subtitle-player.js', 'edit-history.js'
         into 'shared'
@@ -73,6 +73,7 @@ tasks.register('syncWebAssets', Sync) {
 tasks.named('preBuild').configure { dependsOn 'syncWebAssets' }
 
 dependencies {
+    implementation 'com.google.android.play:app-update:2.1.0'
     implementation 'com.android.billingclient:billing:9.1.0'
     implementation 'com.google.android.play:integrity:1.6.0'
     implementation 'com.google.android.gms:play-services-ads:25.0.0'
