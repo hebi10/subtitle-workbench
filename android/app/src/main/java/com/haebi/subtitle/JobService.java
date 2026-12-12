@@ -52,6 +52,8 @@ public final class JobService extends Service {
 
     public static boolean isWorking(String id) { return id != null && id.equals(workingId); }
 
+    static boolean hasActiveWork() { return workingId != null; }
+
     public static void start(Context context, String id) {
         context.startForegroundService(new Intent(context, JobService.class).setAction(START).putExtra("jobId", id));
     }

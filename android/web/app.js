@@ -2,6 +2,7 @@ import { sortSubtitles, formatTimestamp, formatSrt, formatVtt, toSubtitleJson, s
 import { updateSubtitleTextAt, updateSubtitleTimingAt, updateSpeakerAt, canSplitSubtitle, splitSubtitleAt, mergeSubtitleWithNext } from '../shared/subtitle-editor.js';
 import { createEditHistory, commitEdit, undoEdit, redoEdit } from '../shared/edit-history.js';
 import { parseSubtitleFileText } from '../shared/subtitle-player.js';
+import { canPresentPlayUpdate, playUpdateActionLabel } from './play-update-policy.js';
 
 const $ = (id) => document.getElementById(id);
 const pending = new Map();
@@ -124,7 +125,76 @@ window.nativeEvent = (event) => {
   else if (event?.type === 'notice') message(event.message || '작업 상태가 변경되었습니다.');
   if (!document.hidden) void refresh();
 };
+let playUpdateState = { action: '', busy: false, failed: false };
+let playUpdateRequest = false;
+let activeActions = 0;
+
+function canConfirmPlayUpdate() {
+  const input = document.activeElement?.matches('input, textarea, select, [contenteditable="true"]') === true;
+  return canPresentPlayUpdate({
+    ready: initialViewSet,
+    visible: !document.hidden,
+    view,
+    input,
+    blocking: activeActions > 0 || Boolean(saveFlight || changingJob || refreshingResultId ||
+      pendingDeletionId || resultExportInFlight || draftActionBusy || shareArrival || checkingConnection ||
+      changingConnection || fileDraft || preparedJobId) || revision !== savedRevision ||
+      jobs.some(job => ['queued', 'running'].includes(job.status)) ||
+      [...document.querySelectorAll('dialog[open]')].some(dialog => dialog.id !== 'playUpdateDialog'),
+  });
+}
+
+function renderPlayUpdate() {
+  const dialog = $('playUpdateDialog');
+  const buttonLabel = canConfirmPlayUpdate() ? playUpdateActionLabel(playUpdateState.action) : '';
+  const install = buttonLabel && playUpdateState.action === 'install';
+  $('playUpdateInstall').hidden = !install;
+  $('playUpdateInstallAction').disabled = playUpdateState.busy || playUpdateRequest;
+  $('playUpdateInstallError').hidden = !playUpdateState.failed;
+  if (buttonLabel && !install && typeof dialog.showModal === 'function') {
+    $('playUpdateOfferAction').textContent = buttonLabel;
+    $('playUpdateOfferAction').disabled = playUpdateState.busy || playUpdateRequest;
+    $('playUpdateError').hidden = !playUpdateState.failed;
+    if (!dialog.open) dialog.showModal();
+  } else if (dialog.open) {
+    dialog.close();
+  }
+}
+
+function sendPlayUpdate(operation) {
+  if (!playUpdateState.action || (operation === 'confirm' && (!canConfirmPlayUpdate() || playUpdateRequest))) return;
+  if (operation === 'confirm') playUpdateRequest = true;
+  const action = playUpdateState.action;
+  if (operation === 'dismiss') {
+    playUpdateState = { action: '', busy: false, failed: false };
+  }
+  renderPlayUpdate();
+  void nativeCall('playUpdate', { operation, action }).catch(() => {}).finally(() => {
+    playUpdateRequest = false;
+    renderPlayUpdate();
+  });
+}
+
+window.canConfirmPlayUpdate = canConfirmPlayUpdate;
+window.androidPlayUpdate = (state) => {
+  playUpdateState = state;
+  renderPlayUpdate();
+};
+$('playUpdateOfferAction').addEventListener('click', () => sendPlayUpdate('confirm'));
+$('playUpdateInstallAction').addEventListener('click', () => sendPlayUpdate('confirm'));
+$('playUpdateLater').addEventListener('click', () => sendPlayUpdate('dismiss'));
+$('playUpdateInstallLater').addEventListener('click', () => sendPlayUpdate('dismiss'));
+$('playUpdateDialog').addEventListener('cancel', (event) => {
+  event.preventDefault();
+  sendPlayUpdate('dismiss');
+});
+document.addEventListener('focusin', () => requestAnimationFrame(renderPlayUpdate));
+
 window.handleNativeBack = () => {
+  if ($('playUpdateDialog').open) {
+    sendPlayUpdate('dismiss');
+    return true;
+  }
   if (view === 'jobs') return false;
   void show(view === 'editor' ? 'results' : 'jobs').catch((error) => message(error.message || String(error), true));
   return true;
@@ -160,10 +230,12 @@ async function run(node, action) {
   if (busyNodes.has(node)) return;
   const wasDisabled = node.disabled;
   busyNodes.add(node);
+  activeActions++;
+  renderPlayUpdate();
   node.disabled = true;
   try { await action(); }
   catch (error) { message(error.message || String(error), true); }
-  finally { busyNodes.delete(node); if (node.isConnected) node.disabled = wasDisabled; syncEditorButtons(); syncJobsPagination(); syncConnection(); if (node.closest('#editorCueContext') || node.closest('.editor-primary-workspace')) updateEditorCueContext(); }
+  finally { activeActions--; renderPlayUpdate(); busyNodes.delete(node); if (node.isConnected) node.disabled = wasDisabled; syncEditorButtons(); syncJobsPagination(); syncConnection(); if (node.closest('#editorCueContext') || node.closest('.editor-primary-workspace')) updateEditorCueContext(); }
 }
 const editable = () => current?.status === 'completed';
 const dirty = () => revision !== savedRevision;
@@ -177,6 +249,7 @@ async function show(next) {
   if (navigation !== navigationRevision) return;
   if (view === 'settings' && next !== 'settings') { $('reviewRelayCode').value = ''; $('apiKey').value = ''; }
   view = next;
+  renderPlayUpdate();
   void nativeCall('setAdScreen', { screen: next }).catch(() => {});
   document.body.classList.toggle('is-editor', next === 'editor');
   for (const name of ['video', 'jobs', 'results', 'editor', 'settings']) $(`${name}View`).hidden = name !== next;
@@ -269,6 +342,7 @@ async function refresh() {
   } catch (error) { message(error.message, true); }
   finally {
     refreshing = false;
+    renderPlayUpdate();
     if (shareArrival && !enteredShare && !document.hidden) void refresh();
   }
 }
@@ -1864,7 +1938,10 @@ document.querySelectorAll('[data-export]').forEach((node) => node.addEventListen
     syncEditorButtons();
   }
 })));
-document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); else void flushSave().catch(() => {}); });
+document.addEventListener('visibilitychange', () => {
+  renderPlayUpdate();
+  if (!document.hidden) void refresh(); else void flushSave().catch(() => {});
+});
 setInterval(() => { if (!document.hidden) void refresh(); }, 3500);
 if (typeof ResizeObserver === 'function') {
   const layoutObserver = new ResizeObserver(updateFeedbackSpace);
@@ -1876,4 +1953,4 @@ window.addEventListener('resize', () => {
   keepFocusedEditorControlVisible();
 });
 updateFeedbackSpace();
-void refresh();
+void refresh().then(() => nativeCall('playUpdate', { operation: 'ready' })).catch(() => {});

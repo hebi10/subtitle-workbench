@@ -18,6 +18,14 @@
     </div>
   </header>
   <main>
+    <section id="playUpdateInstall" class="play-update-install" aria-labelledby="playUpdateInstallTitle" hidden>
+      <h2 id="playUpdateInstallTitle">업데이트 준비 완료</h2>
+      <p id="playUpdateInstallError" class="error-text" role="status" hidden>설치하지 못했어요. 다시 시도해 주세요.</p>
+      <div class="play-update-actions">
+        <button id="playUpdateInstallLater" type="button">나중에</button>
+        <button id="playUpdateInstallAction" class="primary" type="button">재시작 후 설치</button>
+      </div>
+    </section>
     <div id="messageBar" class="message-bar" hidden><p id="appMessage" class="message" role="status" hidden></p><button id="dismissMessage" type="button" aria-label="알림 닫기">닫기</button></div>
     <section id="videoView" aria-labelledby="videoHeading" hidden>
       <div class="section-heading"><h2 id="videoHeading">동영상으로 자막 만들기</h2></div>
@@ -301,6 +309,15 @@
     </section>
   </main>
   <nav class="app-nav" aria-label="주 메뉴"><button id="navVideo" type="button" aria-controls="videoView"><span class="es-icon es-icon--video" aria-hidden="true"></span>영상 추가</button><button id="navJobs" type="button" aria-controls="jobsView" aria-current="page"><span class="es-icon es-icon--jobs" aria-hidden="true"></span>작업</button><button id="navResults" type="button" aria-controls="resultsView"><span class="es-icon es-icon--results" aria-hidden="true"></span>결과</button><button id="navSettings" type="button" aria-controls="settingsView"><span class="es-icon es-icon--settings" aria-hidden="true"></span>설정</button></nav>
+  <dialog id="playUpdateDialog" class="play-update-dialog" aria-labelledby="playUpdateTitle" aria-describedby="playUpdateBody">
+    <h2 id="playUpdateTitle">업데이트가 있어요</h2>
+    <p id="playUpdateBody">Google Play에서 새 버전을 받을 수 있어요.</p>
+    <p id="playUpdateError" class="error-text" role="status" hidden>업데이트를 시작하지 못했어요. 다시 시도해 주세요.</p>
+    <div class="play-update-actions">
+      <button id="playUpdateLater" type="button" autofocus>나중에</button>
+      <button id="playUpdateOfferAction" class="primary" type="button">업데이트</button>
+    </div>
+  </dialog>
   <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -32,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /** Only packaged, trusted HTML can send bridge messages. Keys never return to JavaScript. */
 public final class MainActivity extends Activity {
@@ -65,6 +66,9 @@ public final class MainActivity extends Activity {
     private String pendingOnDeviceJobId;
     private String pendingCaptionMode;
     private boolean offlineScreenOpen, offlineScreenReturned, openFileGenerationSettings;
+    private SubtitlePlayUpdate playUpdate;
+    private boolean playPageReady;
+    private volatile boolean handlingFileShare;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -129,6 +133,8 @@ public final class MainActivity extends Activity {
                     if (data == null || data.length() > MAX_TEXT_BYTES) return;
                     io.execute(() -> dispatch(data));
                 });
+        playUpdate = new SubtitlePlayUpdate(this, state, this::canPresentPlayUpdate,
+                this::checkPlayUpdateWebIdle, this::publishPlayUpdate);
         web.loadUrl(ORIGIN + "/assets/web/index.html");
         io.execute(() -> { try { draftMedia.collectExpiredCopies(store); } catch (RuntimeException ignored) { } });
         launchShareHandled = state != null && state.getBoolean(SHARE_HANDLED);
@@ -141,6 +147,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean(SHARE_HANDLED, launchShareHandled);
+        if (playUpdate != null) playUpdate.save(state);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -153,6 +160,8 @@ public final class MainActivity extends Activity {
         if (!FileDraftMedia.isShare(intent)) return;
         // A recreated Activity must not reopen a completed ACTION_SEND delivery.
         launchShareHandled = false;
+        handlingFileShare = true;
+        publishPlayUpdate();
         setIntent(new Intent(Intent.ACTION_MAIN));
         io.execute(() -> {
             try {
@@ -163,7 +172,11 @@ public final class MainActivity extends Activity {
                 shareError = error instanceof IllegalArgumentException && !FileDraftMedia.UNREADABLE.equals(error.getMessage())
                         ? error.getMessage() : FileDraftMedia.INVALID_SHARE;
                 emit("fileDraftShareError", shareError);
-            } finally { launchShareHandled = true; }
+            } finally {
+                launchShareHandled = true;
+                handlingFileShare = false;
+                runOnUiThread(this::publishPlayUpdate);
+            }
         });
     }
 
@@ -186,6 +199,41 @@ public final class MainActivity extends Activity {
         }
         // This is a visible, user-initiated launch, including after a force-stop or reboot.
         try { JobService.recover(this); } catch (Exception ignored) { /* Jobs remain persisted for Resume. */ }
+        if (playUpdate != null) playUpdate.onResume();
+    }
+
+    private boolean isTrustedPlayPage() {
+        return !destroyed && web != null && (ORIGIN + "/assets/web/index.html").equals(web.getUrl());
+    }
+
+    private boolean canPresentPlayUpdate() {
+        return isTrustedPlayPage() && playPageReady && resumed && hasWindowFocus() && !editorScreen
+                && !handlingFileShare && !startingFileDraft && pendingId == null && copyingDraft == null
+                && keyDialog == null && !offlineScreenOpen && !offlineScreenReturned
+                && (inlinePreview == null || !inlinePreview.isOpen()) && !JobService.hasActiveWork();
+    }
+
+    private void checkPlayUpdateWebIdle(Consumer<Boolean> done) {
+        if (!canPresentPlayUpdate()) {
+            done.accept(false);
+            return;
+        }
+        web.evaluateJavascript("window.canConfirmPlayUpdate && window.canConfirmPlayUpdate()",
+                value -> done.accept(isTrustedPlayPage() && "true".equals(value)));
+    }
+
+    private void publishPlayUpdate() {
+        if (!playPageReady || !isTrustedPlayPage() || playUpdate == null) return;
+        try {
+            JSONObject value = new JSONObject().put("action", playUpdate.prompt())
+                    .put("busy", playUpdate.isBusy()).put("failed", playUpdate.hasFailed());
+            web.evaluateJavascript("window.androidPlayUpdate && window.androidPlayUpdate(" + value + ")", null);
+        } catch (org.json.JSONException ignored) { }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        publishPlayUpdate();
     }
 
     private static boolean isInternal(Uri uri) {
@@ -217,6 +265,19 @@ public final class MainActivity extends Activity {
             if (params == null) params = new JSONObject();
             Object result;
             switch (method) {
+                case "playUpdate":
+                    String updateOperation = params.optString("operation");
+                    String updateAction = params.optString("action");
+                    String updateRequestId = id;
+                    runOnUiThread(() -> {
+                        if (!isTrustedPlayPage() || playUpdate == null) return;
+                        if ("ready".equals(updateOperation)) playPageReady = true;
+                        else if (playPageReady && "dismiss".equals(updateOperation)) playUpdate.dismiss(updateAction);
+                        else if (playPageReady && "confirm".equals(updateOperation)) playUpdate.confirm(updateAction);
+                        publishPlayUpdate();
+                        reply(updateRequestId, true, null);
+                    });
+                    return;
                 case "status":
                     JSONObject cloudStatus = cloud.status();
                     result = cloudStatus.put("fileGeneration", fileGeneration.status(cloudStatus)).put("jobs", store.list())
@@ -994,6 +1055,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SubtitlePlayUpdate.REQUEST_CODE) {
+            if (playUpdate != null) playUpdate.onResult(resultCode);
+            return;
+        }
         if (requestCode == PICK_FILE_DRAFT || requestCode == PICK_VIDEO_FOLDER) {
             receiveDraftPicker(requestCode, resultCode, data);
             return;
@@ -1112,6 +1177,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        if (playUpdate != null) playUpdate.onPause();
         if (inlinePreview != null) inlinePreview.close();
         if (web != null) web.onPause();
         if (monetization != null) monetization.pause();
@@ -1120,6 +1186,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        if (playUpdate != null) playUpdate.onDestroy();
         if (inlinePreview != null) inlinePreview.close();
         if (keyDialog != null) keyDialog.dismiss();
         if (copyingDraft != null) copyingDraft.cancel();

@@ -1,3 +1,17 @@
+.play-update-dialog, .play-update-install {
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 20px;
+}
+.play-update-dialog { width: min(336px, calc(100% - 40px)); max-height: calc(100% - 32px); overflow: auto; }
+.play-update-dialog::backdrop { background: rgb(0 0 0 / 58%); }
+.play-update-install { margin: 0 0 12px; }
+.play-update-dialog p:not(.error-text) { color: var(--muted); }
+.play-update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.play-update-actions button { flex: 1 1 6.5em; overflow-wrap: anywhere; }
+.play-update-actions button:not(.primary) { border-color: var(--ink); }
 :root { color-scheme: light; --paper: #fff; --canvas: #f3f3f3; --ink: #171717; --muted: #626262; --line: #c9c9c9; --error: #a21c28; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
