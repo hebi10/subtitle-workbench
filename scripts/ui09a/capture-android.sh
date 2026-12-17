@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Invoked once by android-emulator-runner, not as separate shell lines.
-chmod +x ./gradlew
-./gradlew assembleDebug assembleDebugAndroidTest --no-daemon
+# The workflow builds both APKs with the video fixture before starting this emulator.
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 mkdir -p ../output/ui09a/device ../output/ui09a/native

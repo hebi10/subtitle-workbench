@@ -38,6 +38,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - name: Build a deterministic, non-private, playable video for emulator QA
         shell: bash
         run: |
@@ -53,6 +54,22 @@ jobs:
           test "$(stat -c '%s' android/app/src/androidTest/assets/ui09a-video.mp4)" -gt 5000
           sha256sum android/app/src/androidTest/assets/ui09a-video.mp4 > output/ui09a/video-fixture.sha256
           echo '40s / 320x180 / 5fps / deterministic generated synthetic video; no camera recording' > output/ui09a/video-fixture.txt
+      - name: Build debug and instrumentation APKs before starting the emulator
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          "$SDKMANAGER" --install 'platforms;android-36' 'build-tools;35.0.0'
+          chmod +x ./gradlew
+          build=(./gradlew --no-daemon --max-workers=2 assembleDebug assembleDebugAndroidTest)
+          log="$RUNNER_TEMP/ui09a-gradle.log"
+          if ! "${build[@]}" 2>&1 | tee "$log"; then
+            grep -Eq 'https://repo\.maven\.apache\.org/.*Received status code 429 ' "$log" || exit 1
+            echo '::warning::Maven Central rate limit. Retrying APK assembly once in 60 seconds.'
+            sleep 60
+            "${build[@]}"
+          fi
       - name: Enable KVM on GitHub runner
         shell: bash
         run: |
