@@ -1,4 +1,4 @@
-name: Check or create Subtitle Line Play product drafts
+name: Manage Subtitle Line Play time products
 on:
   workflow_dispatch:
     inputs:
@@ -7,15 +7,21 @@ on:
         required: true
         type: string
       operation:
-        description: Read the catalog or create missing KR drafts
+        description: Check, create missing KR drafts or publish all 16 existing options
         type: choice
         required: true
         default: check
         options:
           - check
           - create-drafts
+          - activate-all
       approve_drafts:
         description: Authorize creation of missing drafts without activation
+        type: boolean
+        required: true
+        default: false
+      approve_kr_activation:
+        description: Confirm Google sign-in, Play reconciliation, OpenAI and license testers verified. Publish 16 KR options. Real payments possible.
         type: boolean
         required: true
         default: false
@@ -26,7 +32,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   catalog:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'hebi10/subtitle-workbench' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.main_sha == github.sha && (inputs.operation == 'check' || (inputs.operation == 'create-drafts' && inputs.approve_drafts == true))
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'hebi10/subtitle-workbench' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.main_sha == github.sha &&
+      (inputs.operation == 'check' ||
+      (inputs.operation == 'create-drafts' && inputs.approve_drafts == true && inputs.approve_kr_activation == false) ||
+      (inputs.operation == 'activate-all' && inputs.approve_kr_activation == true && inputs.approve_drafts == false))
     runs-on: ubuntu-latest
     timeout-minutes: 8
     environment: google-play
@@ -63,5 +74,6 @@ jobs:
       - name: Verify product state and KR prices
         env:
           OPERATION: ${{ inputs.operation }}
+          APPROVE_KR_ACTIVATION: ${{ inputs.approve_kr_activation }}
           PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: node scripts/play-catalog/catalog.mjs "$OPERATION"
