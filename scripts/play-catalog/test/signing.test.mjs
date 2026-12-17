@@ -61,6 +61,39 @@ test('only the fixed release and one base master are read, only verified fingerp
   assert.equal(command.options.env.PLAY_ACCESS_TOKEN, undefined);
 });
 
+const pair = (name, sha256, sha1) => [
+  name + ' certificate SHA-256 digest: ' + sha256,
+  name + ' certificate SHA-1 digest: ' + sha1,
+].join('\n');
+const primary = pair('V3.0 Signer:', hash, 'ef'.repeat(20));
+const range = ': (minSdkVersion=37, maxSdkVersion=2147483647)';
+const classical = pair('V3.2 Hybrid Classical Signer' + range, '34'.repeat(32), '56'.repeat(20));
+const pqc = pair('V3.2 Hybrid PQC Signer' + range, '78'.repeat(32), '90'.repeat(20));
+const verified = text => signing([], { ...fixture(), run: async () => ({ stdout: text }) });
+
+test('Android 17 certificate labels keep the Play-matched base signer and ignore source stamps', async () => {
+  const expected = await verified(stdout);
+  for (const prefix of ['V1 Signer:', 'V2 Signer:', 'V3.0 Signer:', 'Signer:']) {
+    assert.deepEqual(await verified(primary.replaceAll('V3.0 Signer:', prefix)), expected);
+  }
+  const stamp = pair('Source Stamp Signer:', '01'.repeat(32), '23'.repeat(20));
+  assert.deepEqual(await verified([classical, pqc, primary, stamp].join('\n')), expected);
+});
+
+test('incomplete, ambiguous, rotated, or mismatched signers never supply a fallback fingerprint', async () => {
+  for (const signer of [
+    classical, [classical, pqc.split('\n')[0]].join('\n'),
+    [classical, pqc.replace('=37,', '=38,')].join('\n'),
+    primary, primary.replaceAll('V3.0 Signer:', 'V2 Signer:'),
+    primary.replaceAll('V3.0 Signer:', 'V3.1 Signer' + range),
+    primary.replaceAll('V3.0 Signer:', 'V2 Signer #2:'),
+  ]) {
+    await assert.rejects(verified(primary + '\n' + signer), { message: 'SIGNER_INVALID' });
+  }
+  await assert.rejects(verified([classical.replace('34'.repeat(32), hash), pqc,
+    primary.replace(hash, '12'.repeat(32))].join('\n')), { message: 'CERTIFICATE_MISMATCH' });
+});
+
 test('universal is the fallback, and a binary certificate hash also has to match', async () => {
   const play = fixture();
   play.groups[0].generatedSplitApks.pop();
