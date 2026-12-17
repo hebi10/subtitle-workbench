@@ -33,6 +33,7 @@
   }));
   state.paidEnabled = sessionStorage.getItem('mockNative.paidEnabled') === 'true';
   state.timeAccount = { configured: true, signedIn: false, accountId: '', availableMinutes: null, heldMinutes: 0,
+    refundOffsetMinutes: 0, receiptRevision: 0,
     history: [], products: [], pending: false, busy: false, stale: false, message: '' };
   if (state.paidEnabled) state.settings = { sourceLanguage: 'auto', targetLanguage: 'ko', translate: false };
   const visibleJobs = () => state.jobs
@@ -66,7 +67,8 @@
               availableMinutes: state.loginBalance ?? 0, products });
             result = state.timeAccount; break;
           case 'timeLogout':
-            Object.assign(state.timeAccount, { signedIn: false, accountId: '', availableMinutes: null, products: [], history: [] });
+            Object.assign(state.timeAccount, { signedIn: false, accountId: '', availableMinutes: null,
+              refundOffsetMinutes: 0, receiptRevision: 0, products: [], history: [] });
             result = state.timeAccount; break;
           case 'timeCheckUpdate': break;
           case 'timeDelete': result = state.timeAccount; break;
@@ -76,10 +78,15 @@
           case 'timeBuy': {
             const account = state.timeAccount;
             if (!account.signedIn || params.accountId !== account.accountId || account.pending || account.stale ||
+              params.availableMinutes !== account.availableMinutes || params.refundOffsetMinutes !== account.refundOffsetMinutes ||
+              params.receiptRevision !== account.receiptRevision ||
               !account.products.some(item => item.minutes === params.minutes && item.price === params.price)) throw new Error('결제 조건을 확인하세요.');
             if (state.purchasePending) account.pending = true;
             else {
-              account.availableMinutes += params.minutes;
+              const applied = Math.min(account.refundOffsetMinutes, params.minutes);
+              account.refundOffsetMinutes -= applied;
+              account.availableMinutes += params.minutes - applied;
+              account.receiptRevision++;
               account.history.unshift({ type: 'credit', minutes: params.minutes, createdAt: Date.now() });
             }
             result = account; break;

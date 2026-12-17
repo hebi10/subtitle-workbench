@@ -5,7 +5,8 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { requiredMinutes, subtitleDuration } from '../web/time-account.js';
+import { requiredMinutes, subtitleDuration, topUpPreview } from '../web/time-account.js';
+import { TIME_LANGUAGES } from '../web/time-languages.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -218,6 +219,23 @@ test('SW-038 bills whole minutes per source, using the last subtitle end even fo
   assert.equal(requiredMinutes(subtitleDuration([])), null);
 });
 
+test('SW-038 language picker contains the same unique codes used by Android and the server', async () => {
+  const codes = JSON.parse(await readFile(join(root, 'server/subtitle-time/languages.json'), 'utf8'));
+  assert.deepEqual(Object.keys(TIME_LANGUAGES).sort(), codes.sort());
+  assert.ok(Object.values(TIME_LANGUAGES).every(label => label.trim()));
+  for (const code of ['ko', 'ja', 'ar', 'zh-Hant']) assert.ok(TIME_LANGUAGES[code]);
+});
+
+test('SW-038 top-ups show only the time left after the refund offset', () => {
+  assert.deepEqual(topUpPreview(5, 0, 30), { balance: 35, applied: 0, remaining: 0 });
+  assert.deepEqual(topUpPreview(0, 1, 30), { balance: 29, applied: 1, remaining: 0 });
+  assert.deepEqual(topUpPreview(0, 30, 30), { balance: 0, applied: 30, remaining: 0 });
+  assert.deepEqual(topUpPreview(0, 36, 30), { balance: 0, applied: 30, remaining: 6 });
+  for (const args of [[0, null, 30], [5, 1, 30], [null, 0, 30], [0, -1, 30], [0, 1.5, 30], [0, 0, 25]]) {
+    assert.equal(topUpPreview(...args), null);
+  }
+});
+
 async function paidPage(page) {
   await page.evaluate(() => sessionStorage.setItem('mockNative.paidEnabled', 'true'));
   await page.reload();
@@ -306,7 +324,7 @@ test('SW-038 quotes 12m30s as 13m including one translation, accepts Play prices
     await page.locator('#timeConfirm').click();
     await readyButton(page, 'timeConfirm', '사용 시간 다시 확인');
     assert.deepEqual((await calls(page, 'timeBuy')).map(call => call.params),
-      [{ accountId: 'fixture-owner', minutes: 30, price: '1,500원' }]);
+      [{ accountId: 'fixture-owner', minutes: 30, price: '1,500원', availableMinutes: 5, refundOffsetMinutes: 0, receiptRevision: 0 }]);
     assert.equal((await calls(page, 'startFileDraft')).length, 0);
     await page.locator('#timeConfirm').click();
     await readyButton(page, 'timeConfirm', '13분 사용해 생성 시작');
@@ -324,6 +342,32 @@ test('SW-038 quotes 12m30s as 13m including one translation, accepts Play prices
     await page.locator('#navSettings').click();
     assert.equal(await page.locator('#timeLogout').isDisabled(), true);
     assert.match(await page.locator('#timeHeld').innerText(), /13분/);
+  });
+});
+
+test('SW-038 discloses a refund offset and completes a verified credit even when the usable balance stays at zero', { skip: !enabled }, async () => {
+  await withMock(async page => {
+    await paidPage(page);
+    await page.evaluate(() => { window.mockNative.timeAccount.refundOffsetMinutes = 30; });
+    await page.locator('#navSettings').click();
+    await page.locator('#timeLogin').click();
+    await readyButton(page, 'timeRefresh', '새로고침');
+    assert.match(await page.locator('#timeOffset').innerText(), /30분/);
+    await page.locator('#timeTopUp').click();
+    await readyButton(page, 'timeConfirm', '1,500원 결제하기');
+    assert.equal(await page.locator('#timeTotal').textContent(), '0분');
+    assert.match(await page.locator('#timePurchaseOffset').innerText(), /30분.*차감/);
+    await page.screenshot({ path: join(output, 'time-refund-offset.png') });
+    await page.locator('#timePlus').click();
+    assert.equal(await page.locator('#timeTotal').textContent(), '10분');
+    await page.locator('#timeMinus').click();
+    await page.locator('#timeConfirm').click();
+    await readyButton(page, 'timeConfirm', '닫기');
+    assert.equal(await page.locator('#timeTotal').textContent(), '0분');
+    assert.equal(await page.locator('#timeOffset').textContent(), '');
+    await page.locator('#timeConfirm').click();
+    assert.equal((await calls(page, 'timeBuy')).length, 1);
+    assert.equal(await page.evaluate(() => window.mockNative.timeAccount.refundOffsetMinutes), 0);
   });
 });
 
@@ -349,6 +393,14 @@ test('SW-038 never fabricates a missing price or stale balance and blocks a repe
     assert.equal(await page.locator('#timeConfirm').isDisabled(), true);
     assert.equal(await page.locator('#timePlus').isDisabled(), true);
     assert.equal((await calls(page, 'timeBuy')).length, 1);
+    // A release or a top-up on a different device cannot confirm this transaction.
+    await page.evaluate(() => {
+      Object.assign(window.mockNative.timeAccount, { availableMinutes: 40, pending: false });
+      window.nativeEvent({ type: 'timeChanged' });
+    });
+    await page.waitForFunction(() => document.getElementById('timePurchaseBalance').textContent === '40분');
+    assert.equal(await page.locator('#timeConfirm').isDisabled(), true);
+    assert.equal(await page.locator('#timeConfirm').textContent(), '결제 확인 중');
     await page.locator('#timeClose').click();
     await page.evaluate(() => {
       Object.assign(window.mockNative.timeAccount, { stale: true, availableMinutes: 70, pending: false });

@@ -21,6 +21,16 @@ public final class TimeAccountTest {
         }
     }
 
+    @Test public void changingOnlyTheRefundOffsetRequiresAnewConfirmation() throws Exception {
+        JSONObject quote = new JSONObject().put("accountId", "same").put("availableMinutes", 0).put("refundOffsetMinutes", 2);
+        JSONObject wallet = new JSONObject(quote.toString());
+        assertTrue(TimeAccount.sameBalance(quote, wallet));
+        assertFalse(TimeAccount.sameBalance(quote, wallet.put("refundOffsetMinutes", 1)));
+        assertFalse(TimeAccount.sameBalance(quote, wallet.put("refundOffsetMinutes", "2")));
+        assertFalse(TimeAccount.sameBalance(quote, wallet.put("refundOffsetMinutes", 2).put("accountId", "other")));
+        assertFalse(TimeAccount.sameBalance(quote, new JSONObject()));
+    }
+
     @Test public void oldSnapshotCannotLeakAcrossLogoutOrAccountSwitch() throws Exception {
         String data = new JSONObject().put("sub", "a").put("aud", "web").put("nonce", "request")
                 .put("exp", System.currentTimeMillis() / 1000 + 600).toString();
@@ -29,6 +39,7 @@ public final class TimeAccountTest {
         TimeApi api = TimeApi.open("https://time.example.test", "web", token, "request");
         JSONObject cache = new JSONObject().put("signedIn", true).put("accountId", api.accountId)
                 .put("pending", true).put("availableMinutes", 20).put("heldMinutes", 10)
+                .put("refundOffsetMinutes", 2).put("receiptRevision", 3)
                 .put("history", new JSONArray().put("old event")).put("products", new JSONArray().put("old price"));
         assertTrue(TimeAccount.visibleSnapshot(cache.toString(), api).getBoolean("signedIn"));
         assertFalse(TimeAccount.visibleSnapshot(cache.toString(), null).getBoolean("signedIn"));
@@ -38,6 +49,8 @@ public final class TimeAccountTest {
         assertFalse(hidden.getBoolean("signedIn"));
         assertEquals("", hidden.getString("accountId"));
         assertEquals(0, hidden.getInt("availableMinutes"));
+        assertEquals(0, hidden.getInt("refundOffsetMinutes"));
+        assertEquals(0, hidden.getInt("receiptRevision"));
         assertEquals(0, hidden.getInt("heldMinutes"));
         assertFalse(hidden.getBoolean("pending"));
         assertEquals(0, hidden.getJSONArray("history").length());

@@ -56,6 +56,8 @@ test('no implicit enablement, volatile database, missing audience, operator key 
     SUBTITLE_TIME_DATA_KEY: Buffer.alloc(32, 7).toString('base64'),
     SUBTITLE_TIME_DAILY_MINUTES: '5000', SUBTITLE_TIME_ACCOUNT_MINUTES: '720' };
   assert.equal(config(env).allowTest, false);
+  assert.equal(config({ ...env, SUBTITLE_TIME_ALLOW_TEST: 'true' }).allowTest, true);
+  assert.throws(() => config({ ...env, SUBTITLE_TIME_ALLOW_TEST: 'ture' }));
   for (const key of Object.keys(env)) assert.throws(() => config({ ...env, [key]: '' }));
   assert.throws(() => config({ ...env, SUBTITLE_TIME_DB: ':memory:' }));
   assert.throws(() => config({ ...env, SUBTITLE_TIME_DATA_KEY: 'fixture' }));

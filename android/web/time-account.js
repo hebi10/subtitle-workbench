@@ -15,6 +15,13 @@ export function requiredMinutes(durationMs) {
   return Math.ceil(durationMs / 60_000);
 }
 
+export function topUpPreview(available, offset, quantity) {
+  if (![available, offset, quantity].every(Number.isSafeInteger) || available < 0 || offset < 0 ||
+      (available > 0 && offset > 0) || quantity < MIN_CHARGE || quantity > MAX_CHARGE || quantity % STEP) return null;
+  const applied = Math.min(offset, quantity);
+  return { balance: available + quantity - applied, applied, remaining: offset - applied };
+}
+
 export function subtitleDuration(cues) {
   const end = cues.reduce((latest, cue) => Math.max(latest, Number(cue.end)), 0);
   // A decimal second can exceed an exact integer millisecond by a tiny fraction.
@@ -63,6 +70,7 @@ function requestId() {
 
 export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, formatDuration, formatSavedAt, changeDraft, translate }) {
   const dialog = $('timeDialog');
+  const videoHint = $('timeVideoHint').textContent;
   let account = {};
   let busy = false;
   let running = false;
@@ -132,11 +140,17 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
   }
 
   function renderAccount() {
+    const unavailable = account.configured === false;
+    text('timeVideoHint', unavailable ? 'AI 자막 서비스를 준비 중입니다. 기존 자막은 무료로 불러오고 편집하거나 저장할 수 있습니다.' : videoHint);
+    $('timeEntry').hidden = unavailable || document.body.dataset.screen !== 'video';
+    $('timeTopUp').hidden = unavailable;
     text('timeEntryBalance', ready() ? balanceLabel() : '이용 시간');
-    text('timeBalance', balanceLabel());
+    text('timeBalance', unavailable ? '준비 중' : balanceLabel());
     text('timeHeld', heldLabel());
+    text('timeOffset', available() !== null && account.refundOffsetMinutes > 0
+      ? '환불 전에 사용한 ' + account.refundOffsetMinutes + '분을 다음 충전에서 먼저 차감합니다.' : '');
     text('timeAccountMessage', accountNote());
-    $('timeLogin').hidden = ready();
+    $('timeLogin').hidden = ready() || unavailable;
     $('timeRefresh').hidden = !ready();
     $('timeLogin').disabled = locked() || running || account.configured === false;
     $('timeRefresh').disabled = locked();
@@ -276,7 +290,7 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
   }
 
   function showPurchase() {
-    const deficit = quote && available() !== null ? quote.minutes - available() : 0;
+    const deficit = quote && available() !== null ? quote.minutes - available() + account.refundOffsetMinutes : 0;
     quantity = Math.min(MAX_CHARGE, Math.max(MIN_CHARGE, Math.ceil(deficit / STEP) * STEP));
     purchase = null;
     if (quote) switchPanel('purchase', '이용 시간 충전');
@@ -286,12 +300,12 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
 
   function quotePanel() {
     const before = available();
-    const deficit = before === null ? null : quote.minutes - before;
+    const deficit = before === null ? null : quote.minutes - before + account.refundOffsetMinutes;
     text('timeFile', quote.name);
     text('timeSelection', formatDuration(quote.durationMs) + ' · ' + quote.description);
     text('timeCost', quote.minutes + '분');
     text('timeBefore', balanceLabel());
-    text('timeAfterLabel', deficit > 0 ? '부족한 시간' : '사용 후 잔액');
+    text('timeAfterLabel', deficit > 0 ? (account.refundOffsetMinutes ? '환불 차감 포함 부족분' : '부족한 시간') : '사용 후 잔액');
     text('timeAfter', deficit === null ? '조회 필요' : Math.abs(deficit) + '분');
     text('timeTransfer', quote.transfer);
     if (!ready() || before === null) return null;
@@ -300,6 +314,11 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
     return deficit > 0
       ? { label: '충전하기', run: showPurchase }
       : { label: quote.minutes + '분 사용해 ' + quote.action, run: () => perform(confirmJob) };
+  }
+
+  function verifiedPurchase() {
+    return purchase && account.accountId === purchase.accountId && !account.pending && !account.busy &&
+      available() !== null && account.receiptRevision > purchase.receiptRevision;
   }
 
   function purchasePanel() {
@@ -312,16 +331,20 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
     const won = /[원₩]/.test(price || '') ? Number(price.replace(/[^0-9]/g, '')) : null;
     text('timeUnitPrice', won === quantity * 50 ? '10분당 500원' : '');
     const balance = available();
-    text('timeTotal', balance === null ? '조회 필요' : (balance + quantity) + '분');
-    const purchased = purchase && !account.pending && !account.busy && account.accountId === purchase.accountId && balance !== null &&
-      balance >= purchase.before + purchase.minutes;
+    const preview = topUpPreview(balance, account.refundOffsetMinutes, quantity);
+    const purchased = verifiedPurchase();
+    const offsetNotice = preview?.applied && !purchased
+      ? '이전 환불로 이번 충전에서 ' + preview.applied + '분을 먼저 차감합니다.'
+        + (preview.remaining ? ' 다음 충전에서 ' + preview.remaining + '분을 더 차감할 예정입니다.' : '')
+        + (preview.balance === 0 ? ' 이번 결제 후 사용 가능한 시간은 0분입니다.' : '') : '';
+    text('timePurchaseOffset', offsetNotice);
+    text('timeTotal', preview ? (purchased ? balance : preview.balance) + '분' : '조회 필요');
     $('timeMinus').disabled = billingLocked() || Boolean(purchase) || quantity === MIN_CHARGE;
     $('timePlus').disabled = billingLocked() || Boolean(purchase) || quantity === MAX_CHARGE;
     if (purchased) {
-      text('timeTotal', balance + '분');
       return { label: quote ? '사용 시간 다시 확인' : '닫기', note: '남은 시간이 갱신되었습니다.', done: true, run: back };
     }
-    if (!ready() || balance === null) return null;
+    if (!ready() || !preview || !Number.isSafeInteger(account.receiptRevision)) return null;
     if (account.salesEnabled === false)
       return { label: '점검 중', note: accountNote(), disabled: true, retry: true };
     if (account.pending || account.busy || !price || purchase) {
@@ -329,17 +352,18 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
         : purchase ? '승인과 충전 여부를 확인한 뒤 다시 시도해 주세요.' : 'Google Play 가격을 확인하지 못했습니다.';
       return { label: account.pending || purchase ? '결제 확인 중' : '가격 확인 필요', note, disabled: true, retry: true };
     }
-    const order = { accountId: account.accountId, minutes: quantity, price };
+    const order = { accountId: account.accountId, minutes: quantity, price, availableMinutes: balance,
+      refundOffsetMinutes: account.refundOffsetMinutes, receiptRevision: account.receiptRevision };
     return {
       label: price + ' 결제하기', disabled: billingLocked(),
       run: () => perform(async () => {
         if (account.accountId !== order.accountId || product()?.price !== price || account.pending || running) {
           throw new Error('계정과 결제 금액을 다시 확인해 주세요.');
         }
-        purchase = { ...order, before: balance };
+        purchase = order;
         const response = await nativeCall('timeBuy', order);
         account = response;
-        if (!account.pending && !account.busy && account.message && available() === balance) purchase = null;
+        if (!account.pending && !account.busy && account.message && !verifiedPurchase()) purchase = null;
         await refresh();
       }),
     };
@@ -407,7 +431,7 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
     try {
       account = await nativeCall('timeRefresh');
       balanceFailed = false;
-      if (purchase && !account.pending && !account.busy && available() !== null && available() === purchase.before) {
+      if (purchase && !account.pending && !account.busy && available() !== null && !verifiedPurchase()) {
         purchase = null;
       }
     } catch (reason) {
@@ -612,7 +636,7 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
     owns: job => job.settings?.transcriptionEngine !== 'paid' || (ready() && job.settings.accountId === account.accountId),
     blocking: () => busy || Boolean(account.busy || account.pending) || dialog.open,
     setView: view => {
-      $('timeEntry').hidden = view !== 'video';
+      $('timeEntry').hidden = view !== 'video' || account.configured === false;
       document.body.dataset.screen = view;
     },
   };

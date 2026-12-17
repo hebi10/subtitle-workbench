@@ -45,7 +45,7 @@ test('one purchase token grants once, one job holds once, history and work are a
   assert.throws(() => ledger.start(owner, { ...input, digest: sha256('changed') }), { code: 'CONFLICT' });
   assert.throws(() => ledger.start(owner, validateStart({ ...job, durationMs: 1080000, minutes: 18, jobId: secondId })), { code: 'INSUFFICIENT_MINUTES' });
   assert.throws(() => ledger.job(other, jobId), { code: 'NOT_FOUND' });
-  assert.deepEqual(ledger.account(owner), { accountId: owner, availableMinutes: 17, heldMinutes: 13, history: [
+  assert.deepEqual(ledger.account(owner), { accountId: owner, availableMinutes: 17, refundOffsetMinutes: 0, heldMinutes: 13, history: [
     { type: 'hold', minutes: 13, createdAt: 100000 }, { type: 'credit', minutes: 30, createdAt: 100000 }] });
   ledger.release(owner, jobId);
   assert.equal(ledger.release(owner, jobId).state, 'released');
@@ -113,8 +113,11 @@ test('refund after spending cannot manufacture new minutes or produce negative d
   ledger.storePart(owner, jobId, 0, sha256('sample'), [{ start: 0, end: 30, original: 'A', translated: 'B' }]);
   ledger.revoke('test-purchase');
   assert.equal(ledger.account(owner).availableMinutes, 0);
+  assert.equal(ledger.account(owner).refundOffsetMinutes, 1);
+  assert.equal(ledger.account(other).refundOffsetMinutes, 0);
   ledger.grant(owner, sku, 'other-purchase');
   assert.equal(ledger.account(owner).availableMinutes, 29);
+  assert.equal(ledger.account(owner).refundOffsetMinutes, 0);
 });
 
 test('voided purchases release uncovered holds and never re-grant on a late verification', t => {

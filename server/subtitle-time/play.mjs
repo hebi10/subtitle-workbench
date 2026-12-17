@@ -52,7 +52,8 @@ function verify(value, owner, product, allowTest) {
   check(value?.obfuscatedExternalAccountId === owner, 'ACCOUNT_MISMATCH', 403);
   const items = value.productLineItem;
   check(Array.isArray(items) && items.length === 1 && items[0]?.productId === product, 'PRODUCT_MISMATCH');
-  check(allowTest || value.testPurchaseContext == null, 'PRODUCT_MISMATCH');
+  check(allowTest ? value.testPurchaseContext?.fopType === 'TEST' : value.testPurchaseContext == null,
+    'PRODUCT_MISMATCH');
   const state = value.purchaseStateContext?.purchaseState;
   check(state !== 'PENDING', 'PENDING', 409);
   check(state !== 'CANCELLED', 'REVOKED', 409);
@@ -66,6 +67,11 @@ function verify(value, owner, product, allowTest) {
 
 export class Billing {
   constructor(ledger, play, { allowTest = false } = {}) {
+    // Test credits and already-consumed receipts must never cross environments.
+    const mode = allowTest ? 'test' : 'live';
+    const bound = ledger.meta('billingMode');
+    if (bound === undefined) ledger.setMeta('billingMode', mode);
+    else check(bound === mode, 'UNAVAILABLE', 503);
     this.ledger = ledger;
     this.play = play;
     this.allowTest = allowTest;
@@ -117,16 +123,19 @@ export class Billing {
 
   ready() {
     const synced = Number(this.ledger.meta('voidCursor'));
-    return synced > 0 && this.ledger.now() - synced < 60 * MINUTE;
+    const age = this.ledger.now() - synced;
+    return Number.isSafeInteger(synced) && synced > 0 && age >= 0 && age < 60 * MINUTE;
   }
 
   async reconcile() {
     const until = this.ledger.now();
-    const cursor = Number(this.ledger.meta('voidCursor') || 0);
+    const stored = this.ledger.meta('voidCursor');
+    const cursor = Number(stored);
     // Google's voided purchase feed is limited to 30 days. A longer gap
     // requires operator review, not an automatic reset of the high-water mark.
-    check(!cursor || (cursor <= until && until - cursor < 29 * DAY), 'UNAVAILABLE', 503);
-    const since = cursor ? cursor - 5 * MINUTE : until - 29 * DAY;
+    check(stored === undefined || (Number.isSafeInteger(cursor) && cursor > 0
+      && cursor <= until && until - cursor < 29 * DAY), 'UNAVAILABLE', 503);
+    const since = stored === undefined ? until - 29 * DAY : cursor - 5 * MINUTE;
     let page;
     const seen = new Set();
     do {

@@ -113,7 +113,8 @@ export class Ledger {
     const { available, held } = this.balance(owner);
     const history = this.db.prepare('SELECT type,minutes,createdAt FROM events WHERE owner=? ORDER BY id DESC LIMIT 50')
       .all(owner).map(row => ({ ...row }));
-    return { accountId: owner, availableMinutes: Math.max(0, available), heldMinutes: held, history };
+    return { accountId: owner, availableMinutes: Math.max(0, available),
+      refundOffsetMinutes: Math.max(0, -available), heldMinutes: held, history };
   }
 
   purchase(owner, product, token) {

@@ -53,6 +53,7 @@ final class TimeAccount {
     private String message = "";
     private boolean pending;
     private boolean stale;
+    private int receiptRevision;
     private boolean refreshAgain;
     private boolean closed;
 
@@ -89,6 +90,8 @@ final class TimeAccount {
             cached = new JSONObject().put("configured", billing != null).put("busy", working)
                     .put("signedIn", signedIn).put("accountId", signedIn ? active.accountId : "")
                     .put("availableMinutes", signedIn ? wallet.getInt("availableMinutes") : 0)
+                    .put("refundOffsetMinutes", signedIn ? wallet.getInt("refundOffsetMinutes") : 0)
+                    .put("receiptRevision", signedIn ? receiptRevision : 0)
                     .put("heldMinutes", signedIn ? wallet.getInt("heldMinutes") : 0)
                     .put("history", signedIn ? wallet.getJSONArray("history") : new JSONArray())
                     .put("salesEnabled", signedIn && wallet.optBoolean("salesEnabled"))
@@ -109,6 +112,7 @@ final class TimeAccount {
             if (result.optBoolean("signedIn") && (active == null || !active.active()
                     || !active.accountId.equals(result.optString("accountId")))) {
                 result.put("signedIn", false).put("accountId", "").put("availableMinutes", 0)
+                        .put("refundOffsetMinutes", 0).put("receiptRevision", 0)
                         .put("heldMinutes", 0).put("history", new JSONArray()).put("pending", false)
                         .put("products", new JSONArray()).put("stale", false).put("message", "Google 계정으로 다시 로그인해 주세요.");
             }
@@ -163,7 +167,9 @@ final class TimeAccount {
                 case "timeBuy":
                     TimeApi api = requireApi(activity, params.optString("accountId", ""));
                     int minutes = selectedMinutes(params, products);
-                    if (pending || stale || minutes == 0 || !wallet.optBoolean("salesEnabled") || !api.accountId.equals(wallet.opt("accountId"))) {
+                    if (pending || stale || minutes == 0 || !wallet.optBoolean("salesEnabled")
+                            || !api.accountId.equals(wallet.opt("accountId")) || !sameBalance(params, wallet)
+                            || !Integer.valueOf(receiptRevision).equals(params.opt("receiptRevision"))) {
                         finish("", "충전 내역과 가격을 새로고침한 뒤 다시 선택해 주세요.");
                         return;
                     }
@@ -174,6 +180,14 @@ final class TimeAccount {
         } catch (TimeApi.Failure failure) {
             finish("", failure.getMessage());
         }
+    }
+
+    static boolean sameBalance(JSONObject quote, JSONObject wallet) {
+        Object available = wallet.opt("availableMinutes");
+        Object offset = wallet.opt("refundOffsetMinutes");
+        return !wallet.optString("accountId").isEmpty() && wallet.optString("accountId").equals(quote.opt("accountId"))
+                && available instanceof Integer && available.equals(quote.opt("availableMinutes"))
+                && offset instanceof Integer && offset.equals(quote.opt("refundOffsetMinutes"));
     }
 
     static int selectedMinutes(JSONObject params, JSONArray products) {
@@ -246,6 +260,7 @@ final class TimeAccount {
 
     private void resetWallet() {
         wallet = new JSONObject();
+        receiptRevision = 0;
         products = new JSONArray();
         pending = false;
         stale = false;
@@ -280,7 +295,7 @@ final class TimeAccount {
             resetWallet();
             session = api;
         }
-        boolean balanceChanged = latest.optInt("availableMinutes") != wallet.optInt("availableMinutes");
+        boolean balanceChanged = !sameBalance(wallet, latest);
         wallet = latest;
         stale = false;
         if (!wallet.optBoolean("salesEnabled")) {
@@ -329,7 +344,12 @@ final class TimeAccount {
             main.post(() -> {
                 if (closed) return;
                 if (session != api) { finish("", "Google 계정으로 다시 로그인해 주세요."); return; }
-                if (confirmed != null) wallet = confirmed;
+                if (confirmed != null) {
+                    wallet = confirmed;
+                    // The spendable balance may stay at zero after a refund. Only a verified
+                    // receipt can signal that a purchase was reconciled, never a balance change.
+                    receiptRevision++;
+                }
                 stale = !problem.isEmpty();
                 pending = inventory.pending || stale;
                 if (stale) finish("", problem + " 다시 결제하지 말고 구매 내역을 새로고침해 주세요.");

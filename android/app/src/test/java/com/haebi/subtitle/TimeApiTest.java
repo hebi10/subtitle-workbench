@@ -37,7 +37,7 @@ public final class TimeApiTest {
         TimeApi api = TimeApi.open(ORIGIN, "client", token, "challenge");
         JSONObject credit = new JSONObject().put("type", "credit").put("minutes", 30).put("createdAt", 123L)
                 .put("purchaseToken", "omitted");
-        JSONObject response = new JSONObject().put("accountId", OWNER).put("availableMinutes", 17)
+        JSONObject response = new JSONObject().put("accountId", OWNER).put("availableMinutes", 17).put("refundOffsetMinutes", 0)
                 .put("heldMinutes", 0).put("history", new JSONArray().put(credit)).put("token", token);
         JSONObject safe = api.wallet(response);
         assertFalse(safe.getBoolean("salesEnabled"));
@@ -48,6 +48,18 @@ public final class TimeApiTest {
         assertFalse(safe.toString().contains(token));
         assertThrows(TimeApi.Failure.class, () -> api.wallet(response.put("availableMinutes", -1)));
         assertThrows(TimeApi.Failure.class, () -> api.wallet(response.put("availableMinutes", 0.9)));
+    }
+
+    @Test public void refundOffsetsMustBeExplicitNonnegativeAndConsistentWithSpendableTime() throws Exception {
+        TimeApi api = TimeApi.open(ORIGIN, "client", credential("challenge", System.currentTimeMillis() / 1000 + 600), "challenge");
+        JSONObject response = new JSONObject().put("accountId", OWNER).put("availableMinutes", 0)
+                .put("heldMinutes", 0).put("history", new JSONArray()).put("salesEnabled", true);
+        assertThrows(TimeApi.Failure.class, () -> api.wallet(response));
+        for (Object invalid : new Object[] { "1", -1, 0.5, 4294967326L }) {
+            assertThrows(TimeApi.Failure.class, () -> api.wallet(response.put("refundOffsetMinutes", invalid)));
+        }
+        assertEquals(1, api.wallet(response.put("refundOffsetMinutes", 1)).getInt("refundOffsetMinutes"));
+        assertThrows(TimeApi.Failure.class, () -> api.wallet(response.put("availableMinutes", 5)));
     }
 
     @Test public void onlyHttpsOriginsAndSafeErrorsAreAccepted() throws Exception {

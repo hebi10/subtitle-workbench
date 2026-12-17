@@ -81,11 +81,16 @@ public class PaidAdmissionDeviceTest {
             evaluate(web, "document.getElementById('navVideo').click()");
             waitFor(web, "document.getElementById('importSubtitles').getClientRects().length > 0");
             screenshot(ApplicationProvider.getApplicationContext(), "time-import");
+            assertEquals("true", evaluate(web, "document.getElementById('timeEntry').hidden"
+                    + " && !document.getElementById('importSubtitles').disabled"
+                    + " && document.getElementById('timeVideoHint').textContent.includes('준비 중')"));
             assertEquals("true", evaluate(web, "['microphoneOptions','offlineOptions','draftLocal','draftPersonal']"
                     + ".every(id => document.getElementById(id).getClientRects().length === 0)"));
             evaluate(web, "document.getElementById('navSettings').click()");
             waitFor(web, "document.getElementById('timeAccount').getClientRects().length > 0");
             screenshot(ApplicationProvider.getApplicationContext(), "time-account");
+            assertEquals("true", evaluate(web, "document.getElementById('timeTopUp').hidden"
+                    + " && document.getElementById('timeBalance').textContent === '준비 중'"));
             assertEquals("true", evaluate(web, "document.getElementById('apiSettings').hidden && document.getElementById('timeLogin').disabled"));
         }
     }

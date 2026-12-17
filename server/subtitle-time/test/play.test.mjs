@@ -21,7 +21,7 @@ function receipt() {
   };
 }
 
-function fixture(t) {
+function fixture(t, options) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   let now = 1800000000000;
@@ -32,7 +32,7 @@ function fixture(t) {
     consume: async () => { play.calls++; },
     voided: async () => ({}),
   };
-  return { db, ledger, play, billing: new Billing(ledger, play), tick: ms => { now += ms; } };
+  return { db, ledger, play, billing: new Billing(ledger, play, options), tick: ms => { now += ms; } };
 }
 
 test('requires a valid Google ID token with matching client and hashes only the verified subject', async () => {
@@ -85,6 +85,44 @@ test('only a verified single, matching, paid, unconsumed purchase grants new cre
   }
   assert.equal(play.calls, 0);
   assert.equal(ledger.account(owner).availableMinutes, 0);
+});
+
+test('test ledgers accept explicit test cards only, and live ledgers reject them', async t => {
+  const { ledger, billing: sandbox, play } = fixture(t, { allowTest: true });
+  const live = fixture(t);
+  await assert.rejects(sandbox.purchase(owner, request), { code: 'PRODUCT_MISMATCH' });
+  play.purchase.testPurchaseContext = { fopType: 'FOP_TYPE_UNSPECIFIED' };
+  await assert.rejects(sandbox.purchase(owner, request), { code: 'PRODUCT_MISMATCH' });
+  play.purchase.testPurchaseContext = { fopType: 'TEST' };
+  live.play.purchase = play.purchase;
+  await assert.rejects(live.billing.purchase(owner, request), { code: 'PRODUCT_MISMATCH' });
+  assert.equal(live.play.calls, 0);
+  assert.equal(play.calls, 0);
+  assert.equal(ledger.account(owner).availableMinutes, 0);
+  assert.equal((await sandbox.purchase(owner, request)).availableMinutes, 40);
+  assert.equal(play.calls, 1);
+});
+
+test('reopening the same ledger cannot move credits between test and live modes', t => {
+  for (const allowTest of [true, false]) {
+    const { ledger, play } = fixture(t, { allowTest });
+    assert.doesNotThrow(() => new Billing(ledger, play, { allowTest }));
+    assert.throws(() => new Billing(ledger, play, { allowTest: !allowTest }), { code: 'UNAVAILABLE' });
+  }
+});
+
+test('a future or malformed refund cursor blocks sales and cannot be silently reset', async t => {
+  const { billing, ledger, tick } = fixture(t);
+  await billing.reconcile();
+  tick(-1);
+  assert.equal(billing.ready(), false);
+  await assert.rejects(billing.reconcile(), { code: 'UNAVAILABLE' });
+  tick(1);
+  assert.equal(billing.ready(), true);
+  ledger.setMeta('voidCursor', 'invalid');
+  assert.equal(billing.ready(), false);
+  await assert.rejects(billing.reconcile(), { code: 'UNAVAILABLE' });
+  assert.equal(ledger.meta('voidCursor'), 'invalid');
 });
 
 test('writes credit before consumption, concurrent duplicate claims stay idempotent', async t => {

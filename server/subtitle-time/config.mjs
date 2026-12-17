@@ -21,6 +21,7 @@ export function storage(env) {
 
 export function config(env) {
   requireSetting(env.SUBTITLE_TIME_ENABLED === 'true');
+  requireSetting([undefined, 'true', 'false'].includes(env.SUBTITLE_TIME_ALLOW_TEST));
   const audience = env.SW_TIME_CLIENT_ID;
   const operatorKey = env.SUBTITLE_TIME_OPENAI_KEY;
   requireSetting(/^[0-9]+-[a-z0-9_-]+\.apps\.googleusercontent\.com$/i.test(audience));

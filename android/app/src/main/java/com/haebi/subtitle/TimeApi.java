@@ -130,6 +130,9 @@ final class TimeApi {
     JSONObject wallet(JSONObject response) throws Failure {
         if (!accountId.equals(response.opt("accountId"))) throw new Failure("ACCOUNT_MISMATCH", 0);
         try {
+            int available = minutes(response, "availableMinutes");
+            int offset = minutes(response, "refundOffsetMinutes");
+            if (available > 0 && offset > 0) throw new Failure("INVALID_RESPONSE", 0);
             JSONArray history = response.getJSONArray("history");
             JSONArray safe = new JSONArray();
             for (int i = 0; i < Math.min(50, history.length()); i++) {
@@ -141,7 +144,7 @@ final class TimeApi {
             }
             return new JSONObject().put("accountId", accountId).put("history", safe)
                     .put("salesEnabled", Boolean.TRUE.equals(response.opt("salesEnabled")))
-                    .put("availableMinutes", minutes(response, "availableMinutes"))
+                    .put("availableMinutes", available).put("refundOffsetMinutes", offset)
                     .put("heldMinutes", minutes(response, "heldMinutes"));
         } catch (JSONException error) {
             throw new Failure("INVALID_RESPONSE", 0);

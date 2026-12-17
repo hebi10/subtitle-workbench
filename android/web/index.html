@@ -240,6 +240,7 @@
           <button id="timeTopUp" class="primary" type="button" aria-haspopup="dialog">충전하기</button>
         </div>
         <p id="timeHeld" class="hint"></p>
+        <p id="timeOffset" class="hint"></p>
         <p id="timeAccountMessage" class="hint" role="status"></p>
         <div class="time-actions">
           <button id="timeLogin" type="button">로그인</button>
@@ -268,6 +269,7 @@
           <p>자막 생성 시 영상 한 편의 길이를 1분 단위로 올려 계산합니다. 한 언어로 함께 번역해도 같은 시간이 차감됩니다.</p>
           <p>이미 만든 자막을 따로 번역하면 마지막 자막 종료 시각까지 계산합니다. 예를 들어 12분 30초는 13분을 사용합니다.</p>
           <p>AI 작업을 시작하면 필요한 시간을 먼저 확보합니다. 작업 완료 후 차감하며, 실패하거나 취소하면 처리 상태를 확인한 뒤 남은 시간에 반영합니다.</p>
+          <p>사용한 이용 시간이 환불되면 남은 시간에서 먼저 뺍니다. 부족한 시간은 다음 충전에서 차감하며 결제 전에 알려 드립니다.</p>
           <p>30분 동안 진행이 없으면 예약이 해제됩니다. 완료 후 저장이 끊겼다면 24시간 안에 같은 작업에서 결과를 다시 받아 주세요.</p>
           <p>영상에서 추출한 오디오와 번역에 필요한 자막을 자막라인 서버를 거쳐 OpenAI로 보냅니다. 자막 가져오기, 직접 편집, 파일 저장은 무료입니다.</p>
         </div>
@@ -409,6 +411,7 @@
         <output id="timeQuantity" aria-live="polite"></output>
         <button id="timePlus" type="button" aria-label="10분 늘리기">+</button>
       </div>
+      <p id="timePurchaseOffset" role="status"></p>
       <dl class="time-breakdown">
         <div><dt>충전 후 잔액</dt><dd id="timeTotal"></dd></div>
         <div><dt>결제 금액</dt><dd id="timePrice"></dd></div>
