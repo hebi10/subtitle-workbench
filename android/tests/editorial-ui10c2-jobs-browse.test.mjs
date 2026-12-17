@@ -5,7 +5,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { requiredMinutes, subtitleDuration, topUpPreview } from '../web/time-account.js';
+import { recentLanguages, requiredMinutes, subtitleDuration, topUpPreview } from '../web/time-account.js';
 import { TIME_LANGUAGES } from '../web/time-languages.js';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -226,6 +226,24 @@ test('SW-038 language picker contains the same unique codes used by Android and 
   for (const code of ['ko', 'ja', 'ar', 'zh-Hant']) assert.ok(TIME_LANGUAGES[code]);
 });
 
+test('SW-038 recent languages use distinct completed jobs for this account and direction', () => {
+  const job = (createdAt, sourceLanguage, targetLanguage, extra = {}) => ({
+    createdAt, status: 'completed', settings: { transcriptionEngine: 'paid', accountId: 'me', kind: 'file',
+      sourceLanguage, targetLanguage, translate: true, ...extra },
+  });
+  const jobs = [
+    job(1, 'de', 'fr'), job(4, 'yue', 'ko'), job(2, 'en', 'es'), job(3, 'ja', 'ar'),
+    job(5, 'ja', 'ko'), job(6, 'auto', 'zh-Hant'), job(7, 'es', 'ja', { kind: 'text' }),
+    job(8, 'auto', 'fr', { translate: false }), job(9, 'fr', 'en', { accountId: 'someone-else' }),
+    job(10, 'bad', 'auto'), { ...job(11, 'fr', 'en'), status: 'error' },
+    job(12, 'fr', 'en', { transcriptionEngine: 'local' }),
+  ];
+  assert.deepEqual(recentLanguages(jobs, 'me', true), ['ja', 'yue', 'en']);
+  assert.deepEqual(recentLanguages(jobs, 'me', false), ['ja', 'zh-Hant', 'ko']);
+  assert.deepEqual(recentLanguages(jobs, '', false), []);
+  assert.equal(jobs[0].createdAt, 1);
+});
+
 test('SW-038 top-ups show only the time left after the refund offset', () => {
   assert.deepEqual(topUpPreview(5, 0, 30), { balance: 35, applied: 0, remaining: 0 });
   assert.deepEqual(topUpPreview(0, 1, 30), { balance: 29, applied: 1, remaining: 0 });
@@ -248,6 +266,47 @@ const readyButton = (page, id, label) => page.waitForFunction(({ id, label }) =>
   const node = document.getElementById(id);
   return !node.disabled && node.getBoundingClientRect().height >= 48 && node.textContent.includes(label);
 }, { id, label });
+
+test('SW-038 language search keeps each recent choice once and clears history on logout', { skip: !enabled }, async () => {
+  await withMock(async page => {
+    await paidPage(page);
+    await page.evaluate(() => {
+      window.mockNative.jobs[0].settings = {
+        transcriptionEngine: 'paid', accountId: 'fixture-owner', kind: 'file',
+        sourceLanguage: 'ja', targetLanguage: 'es', translate: true,
+      };
+    });
+    await page.locator('#navSettings').click();
+    await page.locator('#timeLogin').click();
+    await readyButton(page, 'timeRefresh', '새로고침');
+    await page.locator('#timeDefaults > summary').click();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const options = page.locator('#timeLanguageOptions');
+    await page.locator('#timeDefaultSource').click();
+    assert.equal(await page.locator('#timeLanguageCount').innerText(), Object.keys(TIME_LANGUAGES).length + '개 언어');
+    assert.equal(await options.locator('button').first().getAttribute('data-language'), 'auto');
+    assert.equal(await options.locator('[data-recent]').getAttribute('data-language'), 'ja');
+    assert.equal(await options.locator('[data-language="ja"]').count(), 1);
+    await page.screenshot({ path: join(output, 'time-recent-languages.png') });
+    await page.locator('#timeClose').click();
+    await page.locator('#timeDefaultTranslate').check();
+    await page.locator('#timeDefaultTarget').click();
+    assert.equal(await options.locator('[data-language="auto"]').count(), 0);
+    assert.equal(await options.locator('[data-recent]').getAttribute('data-language'), 'es');
+    for (const query of ['es', 'Español', '스페인어']) {
+      await page.locator('#timeLanguageQuery').fill(query);
+      assert.equal(await options.locator('[data-language="es"]').count(), 1);
+      if (query === 'es') assert.equal(await options.locator('button').first().getAttribute('data-language'), 'es');
+      assert.equal(await options.locator('[data-recent]').count(), 0);
+    }
+    await page.locator('#timeClose').click();
+    await page.locator('#timeManage > summary').click();
+    await page.locator('#timeLogout').click();
+    await readyButton(page, 'timeLogin', '로그인');
+    await page.locator('#timeDefaultSource').click();
+    assert.equal(await options.locator('[data-recent]').count(), 0);
+  });
+});
 
 test('SW-038 imports and exports without a login, keeps legacy histories read-only and confirms each paid translation', { skip: !enabled }, async () => {
   await withMock(async page => {

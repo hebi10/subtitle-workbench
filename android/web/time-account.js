@@ -32,6 +32,22 @@ const known = code => Object.prototype.hasOwnProperty.call(TIME_LANGUAGES, code)
 const language = code => code === 'auto' ? '자동 감지' : known(code) ? TIME_LANGUAGES[code] : '언어 미지정';
 const normalize = value => value.normalize('NFKC').toLocaleLowerCase('ko-KR').replace(/\s+/g, '');
 
+// Use completed work already visible on this device. Do not persist another account history.
+export function recentLanguages(jobs, accountId, source) {
+  if (!accountId) return [];
+  const completed = jobs.filter(({ status, settings }) => status === 'completed' &&
+    settings?.transcriptionEngine === 'paid' && settings.accountId === accountId &&
+    (source ? settings.kind === 'file' : settings.translate === true));
+  const time = job => job.createdAt ?? job.updatedAt ?? 0;
+  const codes = new Set();
+  for (const { settings } of completed.sort((a, b) => time(b) - time(a))) {
+    const code = source ? settings.sourceLanguage : settings.targetLanguage;
+    if (known(code)) codes.add(code);
+    if (codes.size === 3) break;
+  }
+  return [...codes];
+}
+
 let languages;
 function languageRows() {
   if (!languages) {
@@ -87,6 +103,7 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
   let resultDuration = 0;
   let resultTarget = '';
   let languageField = null;
+  let visibleJobs = [];
   let confirmation = null;
   let historyKey = '';
 
@@ -176,6 +193,8 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
 
   function update(state) {
     account = state.timeAccount || {};
+    visibleJobs = state.jobs || [];
+    if (languageField && languageField.owner !== account.accountId) close();
     if (quote?.sourceOwner && quote.sourceOwner !== account.accountId && dialog.open) close();
     running = state.jobs?.some(job => ['running', 'queued'].includes(job.status)) === true;
     if (!defaults) {
@@ -274,6 +293,10 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
 
   function close() {
     dialog.close();
+    if (languageField) {
+      $('timeLanguageOptions').replaceChildren();
+      $('timeLanguageQuery').value = '';
+    }
     panel = '';
     quote = purchase = confirmation = languageField = null;
     error = '';
@@ -499,11 +522,18 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
   }
 
   function renderLanguages() {
+    if (!languageField) return;
     const query = normalize($('timeLanguageQuery').value);
     const options = languageRows().filter(({ code, key }) =>
       (languageField.auto || code !== 'auto') && key.includes(query));
-    text('timeLanguageCount', options.length ? options.length + '개 언어' : '검색 결과가 없습니다.');
-    $('timeLanguageOptions').replaceChildren(...options.map(({ code, name, secondary }) => {
+    // Exact codes such as "es" should appear before incidental text matches.
+    const exact = query ? options.findIndex(item => item.code.toLowerCase() === query) : -1;
+    if (exact > 0) options.unshift(...options.splice(exact, 1));
+    const count = options.filter(item => item.code !== 'auto').length;
+    text('timeLanguageCount', count ? count + '개 언어' : options.length ? '자동 감지' : '검색 결과가 없습니다.');
+    const recent = query ? [] : languageField.recent;
+    const rows = new Map();
+    for (const { code, name, secondary } of options) {
       const row = document.createElement('button');
       row.type = 'button';
       row.dataset.language = code;
@@ -514,13 +544,37 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
       hint.dir = 'auto';
       hint.textContent = secondary;
       row.append(label, hint);
-      return row;
-    }));
+      rows.set(code, row);
+    }
+    const ordered = [];
+    if (recent.length) {
+      if (rows.has('auto')) {
+        ordered.push(rows.get('auto'));
+        rows.delete('auto');
+      }
+      ordered.push(languageHeading('최근 사용'));
+      for (const code of recent) {
+        const row = rows.get(code);
+        row.dataset.recent = 'true';
+        ordered.push(row);
+        rows.delete(code);
+      }
+      ordered.push(languageHeading('다른 언어'));
+    }
+    $('timeLanguageOptions').replaceChildren(...ordered, ...rows.values());
+  }
+
+  function languageHeading(label) {
+    const heading = document.createElement('h3');
+    heading.className = 'hint';
+    heading.textContent = label;
+    return heading;
   }
 
   function chooseLanguage(value, auto, select) {
     if (!present('language', auto ? '원본 언어 선택' : '번역 언어 선택')) return;
-    languageField = { value, auto, select };
+    const recent = recentLanguages(visibleJobs, ready() ? account.accountId : '', auto);
+    languageField = { value, auto, select, recent, owner: account.accountId };
     $('timeLanguageQuery').value = '';
     renderLanguages();
     $('timeLanguageQuery').focus({ preventScroll: true });
