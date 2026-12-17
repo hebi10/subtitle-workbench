@@ -264,6 +264,8 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                 String duration = probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
                 assertNotNull("Real playable fixture duration", duration);
                 assertTrue("Video must cover 27 timed cues", Long.parseLong(duration) >= 36000);
+                assertTrue("Video estimate requires an audio track on the imported MediaStore item",
+                        "yes".equalsIgnoreCase(probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)));
             }
             return result;
         } catch (Exception error) {

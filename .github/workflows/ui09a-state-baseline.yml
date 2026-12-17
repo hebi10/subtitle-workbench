@@ -7,6 +7,7 @@ on:
       - 'android/web/index.html'
       - 'android/web/styles.css'
       - 'android/web/app.js'
+      - 'android/web/time-account.js'
       - 'android/app/src/main/java/com/haebi/subtitle/NativeDesignSystem.java'
       - 'android/app/src/main/java/com/haebi/subtitle/OnDeviceRecognitionActivity.java'
       - 'android/app/src/main/java/com/haebi/subtitle/CloudLiveRecognitionActivity.java'
@@ -43,17 +44,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! command -v ffmpeg >/dev/null 2>&1; then
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y ffmpeg
           fi
           mkdir -p android/app/src/androidTest/assets output/ui09a/device
           ffmpeg -hide_banner -nostdin -loglevel error -y \
             -f lavfi -i 'testsrc2=duration=40:size=320x180:rate=5' \
-            -an -c:v mpeg4 -q:v 10 -pix_fmt yuv420p -movflags +faststart \
+            -f lavfi -i 'sine=frequency=440:sample_rate=16000:duration=40' \
+            -map 0:v:0 -map 1:a:0 -c:a aac -b:a 48k \
+            -c:v mpeg4 -q:v 10 -pix_fmt yuv420p -movflags +faststart \
             android/app/src/androidTest/assets/ui09a-video.mp4
+          test "$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
+            -of csv=p=0 android/app/src/androidTest/assets/ui09a-video.mp4)" = aac
           test "$(stat -c '%s' android/app/src/androidTest/assets/ui09a-video.mp4)" -gt 5000
           sha256sum android/app/src/androidTest/assets/ui09a-video.mp4 > output/ui09a/video-fixture.sha256
-          echo '40s / 320x180 / 5fps / deterministic generated synthetic video; no camera recording' > output/ui09a/video-fixture.txt
+          echo '40s / 320x180 / 5fps / synthetic video with 440 Hz AAC tone / no camera or microphone recording' > output/ui09a/video-fixture.txt
       - name: Build debug and instrumentation APKs before starting the emulator
         working-directory: android
         shell: bash

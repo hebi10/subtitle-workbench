@@ -119,6 +119,10 @@ test('UI-09-H keeps all screen, security and screenshot provenance contracts', a
   assert.match(release, /skip-play/);
   assert.match(baseline, /editorial-ui09h-integrated\.test\.mjs/);
   assert.match(baseline, /api-level:\s*35/);
+  // The real file picker rejects video-only drafts before showing the estimate.
+  assert.doesNotMatch(baseline, /\s-an\s/);
+  assert.match(baseline, /ffprobe .*?-select_streams a:0/);
+  assert.match(deviceFixture, /METADATA_KEY_HAS_AUDIO/);
   assert.match(deviceFixture, /ui09a-state-matrix/);
   assert.match(deviceFixture, /getWritableDatabase\(\)\.delete\("jobs", "id=\?", args\)/);
 });
