@@ -43,7 +43,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -partition-size 2048 -memory 4096
           script: |
             chmod +x gradlew
-            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.haebi.subtitle.OfflineVoskRealModelDeviceTest
+            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.haebi.subtitle.OfflineVoskRealModelDeviceTest -PSW_LEGACY_REGRESSION=true
       - name: Upload real-model test results
         if: always()
         uses: actions/upload-artifact@v4

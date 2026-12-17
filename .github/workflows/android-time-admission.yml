@@ -1,0 +1,60 @@
+name: Android time and migration checks
+on:
+  pull_request:
+    paths:
+      - 'android/app/src/main/java/com/haebi/subtitle/Time*.java'
+      - 'android/app/src/main/java/com/haebi/subtitle/Paid*.java'
+      - 'android/app/src/main/java/com/haebi/subtitle/JobStore.java'
+      - 'android/app/src/androidTest/java/com/haebi/subtitle/PaidAdmissionDeviceTest.java'
+      - 'android/web/time-*.js'
+      - '.github/workflows/android-time-admission.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  admission:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Check only payment admission and local data migration
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          working-directory: android
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            chmod +x gradlew
+            ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            mkdir -p ../output/subtitle-time
+            adb shell am instrument -w -e class com.haebi.subtitle.PaidAdmissionDeviceTest com.haebi.subtitle.test/androidx.test.runner.AndroidJUnitRunner > ../output/subtitle-time/paid.log
+            cat ../output/subtitle-time/paid.log
+            grep -q 'OK (3 tests)' ../output/subtitle-time/paid.log
+            adb pull /sdcard/Android/data/com.haebi.subtitle/files/editorial-5a-webview/time-account.png ../output/subtitle-time/
+            adb pull /sdcard/Android/data/com.haebi.subtitle/files/editorial-5a-webview/time-import.png ../output/subtitle-time/
+            adb shell am instrument -w -e class com.haebi.subtitle.JobStoreTest com.haebi.subtitle.test/androidx.test.runner.AndroidJUnitRunner > ../output/subtitle-time/storage.log
+            cat ../output/subtitle-time/storage.log
+            grep -q 'OK (15 tests)' ../output/subtitle-time/storage.log
+      - name: Upload admission and data preservation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-time-admission
+          path: output/subtitle-time/
+          if-no-files-found: error

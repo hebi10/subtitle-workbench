@@ -20,6 +20,10 @@ jobs:
           node-version: '24'
       - name: Web unit tests
         run: npm test
+      - name: Time credits, purchase and job recovery tests without external services
+        run: |
+          npm ci --ignore-scripts --prefix server/subtitle-time
+          npm test --prefix server/subtitle-time
       - name: Review relay server tests without paid API calls
         run: |
           sudo apt-get update
