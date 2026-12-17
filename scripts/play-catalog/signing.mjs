@@ -39,14 +39,37 @@ function selectApk(data) {
 }
 
 function fingerprints(stdout, expected) {
-  // Ignore source stamp and public-key digests. Require one complete signer certificate.
-  const lines = stdout.split(/\r?\n/).filter(line => /^Signer #\d+ certificate SHA-(1|256) digest:/.test(line));
-  const sha1 = lines.find(line => /^Signer #1 certificate SHA-1 digest: [\da-f]{40}$/i.test(line));
-  const sha256 = lines.find(line => /^Signer #1 certificate SHA-256 digest: [\da-f]{64}$/i.test(line));
-  requireValue(lines.length === 2 && sha1 && sha256, 'SIGNER_INVALID');
-  requireValue(sha256.slice(-64).toLowerCase() === expected, 'CERTIFICATE_MISMATCH');
+  // Android 17 apksigner can print two hybrid certificates before the base
+  // signer. Never pair hashes from different certificates or a source stamp.
+  const certs = new Map();
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^(.+) certificate SHA-(1|256) digest: (.*)$/.exec(line);
+    if (!match) continue;
+    const [, name, algorithm, digest] = match;
+    if (/^Source Stamp Signer:?$/.test(name)) continue;
+    const cert = certs.get(name) ?? {};
+    requireValue(!cert[algorithm] && /^[\da-f]+$/i.test(digest) &&
+      digest.length === (algorithm === '1' ? 40 : 64), 'SIGNER_INVALID');
+    cert[algorithm] = digest.toLowerCase();
+    certs.set(name, cert);
+  }
+  let base;
+  const hybrid = new Map();
+  for (const [name, cert] of certs) {
+    requireValue(cert[1] && cert[256], 'SIGNER_INVALID');
+    if (/^(?:Signer #1|(?:V(?:1|2|3\.0) )?Signer:)$/.test(name)) {
+      requireValue(!base, 'SIGNER_INVALID');
+      base = cert;
+    } else {
+      const label = /^V3\.2 Hybrid (Classical|PQC) Signer: \(minSdkVersion=\d+(?: \(dev release=true\))?, maxSdkVersion=\d+\)$/.exec(name);
+      requireValue(label && !hybrid.has(label[1]), 'SIGNER_INVALID');
+      hybrid.set(label[1], name.slice(name.indexOf(':')));
+    }
+  }
+  requireValue(base && hybrid.get('Classical') === hybrid.get('PQC'), 'SIGNER_INVALID');
+  requireValue(base[256] === expected, 'CERTIFICATE_MISMATCH');
   const format = hex => hex.toUpperCase().match(/../g).join(':');
-  return { sha1: format(sha1.slice(-40)), sha256: format(expected) };
+  return { sha1: format(base[1]), sha256: format(expected) };
 }
 
 export async function signing(args, {
