@@ -99,7 +99,7 @@ final class CloudAccessStore {
         } catch (JSONException error) { throw new IllegalArgumentException("테스트 접근 코드를 먼저 저장해 주세요."); }
     }
 
-    private boolean hasRelayCode() { try { relayCode(); return true; } catch (RuntimeException error) { return false; } }
+    boolean hasRelayCode() { try { relayCode(); return true; } catch (RuntimeException error) { return false; } }
     private static void save(SharedPreferences.Editor editor) {
         if (!editor.commit()) throw new IllegalStateException("클라우드 연결 정보를 저장하지 못했습니다.");
     }

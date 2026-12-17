@@ -244,7 +244,7 @@ public class JobStoreTest {
         }
     }
 
-    private static Context isolatedDatabaseContext() {
+    static Context isolatedDatabaseContext() {
         String prefix = "migration-" + UUID.randomUUID() + "-";
         return new ContextWrapper(ApplicationProvider.getApplicationContext()) {
             @Override public Context getApplicationContext() { return this; }

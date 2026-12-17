@@ -83,7 +83,10 @@ final class FileDraftMedia {
             String translation = choices.optString("translation");
             String source = choices.optString("source");
             String target = choices.optString("target");
-            if (!(mode.isEmpty() || "local".equals(mode) || "personal".equals(mode))
+            if ("paid".equals(mode)) {
+                if (!PaidSettings.supported(source, target) || !("paid".equals(translation) || "none".equals(translation)))
+                    throw new IllegalArgumentException("말하는 언어와 번역할 언어를 확인해 주세요.");
+            } else if (!(mode.isEmpty() || "local".equals(mode) || "personal".equals(mode))
                     || !("none".equals(translation) || "personal".equals(translation)
                     || (allowLocalTranslation && "local".equals(translation)))
                     || !("auto".equals(source) || LANGUAGES.contains(source)) || !LANGUAGES.contains(target))

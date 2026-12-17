@@ -49,6 +49,7 @@ final class SubscriptionController {
     private final Runnable recheck = () -> refresh(false, result -> {});
     private long verifiedUntil;
     private boolean refreshing;
+    private boolean ownershipChecked;
     private boolean resumePending;
     private boolean resumed;
     private boolean purchaseFlow;
@@ -75,6 +76,11 @@ final class SubscriptionController {
     }
 
     boolean verified() { return verifiedUntil > SystemClock.elapsedRealtime(); }
+    boolean allowsAds() {
+        return ownershipChecked && !refreshing && !purchaseFlow && !pendingPurchase && !hasPurchase && !verified();
+    }
+
+    boolean paymentActive() { return purchaseFlow; }
 
     void resume() {
         resumed = true;
@@ -202,6 +208,8 @@ final class SubscriptionController {
         refreshWaiters.add(callback);
         if (refreshing) return;
         refreshing = true;
+        ownershipChecked = false;
+        stateChanged.run();
         withBilling(ready -> {
             if (!ready) { finishRefresh(-1); return; }
             billing.queryPurchasesAsync(PURCHASES, (result, purchases) -> activity.runOnUiThread(() -> {
@@ -224,6 +232,7 @@ final class SubscriptionController {
     private void finishRefresh(long validity) {
         if (destroyed) return;
         refreshing = false;
+        ownershipChecked = validity >= 0;
         setGrant(validity);
         List<Consumer<Boolean>> callbacks = new ArrayList<>(refreshWaiters);
         refreshWaiters.clear();

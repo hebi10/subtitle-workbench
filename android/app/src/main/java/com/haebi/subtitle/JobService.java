@@ -32,6 +32,7 @@ public final class JobService extends Service {
     // Shared across service instances: a rapid stop/start cannot overlap an old closing worker.
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static volatile String workingId;
+    static final java.util.concurrent.atomic.AtomicLong WALLET_REVISION = new java.util.concurrent.atomic.AtomicLong();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicBoolean draining = new AtomicBoolean();
     private volatile String activeId;
@@ -131,6 +132,12 @@ public final class JobService extends Service {
                     activeId = id;
                     cancellation = token;
                     synchronized (JobStore.WORKER_LOCK) {
+                        if (PaidSettings.ENABLED && !PaidSettings.isPaid(job.optJSONObject("settings"))) {
+                            store.pauseRunnable(id, "이전 작업입니다. 저장된 자막은 그대로 확인할 수 있습니다.");
+                            activeId = null;
+                            cancellation = null;
+                            continue;
+                        }
                         if (!store.claim(id)) { activeId = null; cancellation = null; continue; }
                         workingId = id;
                     }
@@ -140,8 +147,13 @@ public final class JobService extends Service {
                         store.finishRunning(id, "completed", "");
                     } catch (Exception error) {
                         if (token.isCancelled() || stopping) store.finishRunning(id, "paused", "");
-                        else store.finishRunning(id, "error", safeError(error));
+                        else if (PaidSettings.isPaid(job.optJSONObject("settings"))) {
+                            String message = error instanceof TimeApi.Failure || error instanceof IllegalArgumentException
+                                    ? error.getMessage() : "원본 파일과 저장 공간을 확인하고 같은 작업에서 이어해 주세요.";
+                            store.finishRunning(id, "error", message);
+                        } else store.finishRunning(id, "error", safeError(error));
                     } finally {
+                        if (PaidSettings.isPaid(job.optJSONObject("settings"))) WALLET_REVISION.incrementAndGet();
                         releaseWakeLock();
                         activeId = null;
                         cancellation = null;
@@ -162,6 +174,16 @@ public final class JobService extends Service {
     private void process(JSONObject job, OpenAiClient.Cancellation token) throws Exception {
         String id = job.getString("id");
         JSONObject settings = job.getJSONObject("settings");
+        if (PaidSettings.isPaid(settings)) {
+            if (!PaidSettings.ENABLED) throw new IllegalArgumentException("이 빌드에서는 유료 작업을 사용할 수 없습니다.");
+            holdWakeLock(SOURCE_VERIFICATION_WAKE_LOCK_MS);
+            new PaidJobProcessor(this, store, job, token, (jobId, stage, index, percent, label) -> {
+                if (percent == null) holdWakeLock(10 * 60 * 1000L);
+                progress(jobId, stage, index, percent, label);
+            }).run();
+            return;
+        }
+        if (PaidSettings.ENABLED) throw new IllegalArgumentException("이전 작업의 자동 전송이 중지되었습니다.");
         OpenAiClient api = null;
         if (job.getBoolean("requiresCloud")) {
             CloudAccess access = new CloudAccessStore(this).current();

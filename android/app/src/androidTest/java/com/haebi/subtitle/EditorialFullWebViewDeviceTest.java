@@ -57,6 +57,10 @@ public final class EditorialFullWebViewDeviceTest {
                 show(web, "navJobs", "jobsView");
                 waitFor(web, "Array.from(document.querySelectorAll('#jobList [data-job-id]')).some(" +
                         "e => e.dataset.jobId === " + JSONObject.quote(jobId) + ")");
+                waitFor(web, "Array.from(document.querySelectorAll('#jobList [data-job-id]')).some(" +
+                        "e => e.dataset.jobId === " + JSONObject.quote(jobId) +
+                        " && e.querySelector('.job-meta-text').textContent === '자막 1개 · 00:00:03'" +
+                        " && !e.querySelector('.job-more').open)");
                 assertViewport(web, "jobsView");
                 screenshot(context, "jobs-" + label);
 
@@ -67,6 +71,10 @@ public final class EditorialFullWebViewDeviceTest {
                         " select.value=" + JSONObject.quote(jobId) + ";" +
                         " select.dispatchEvent(new Event('change',{bubbles:true}));return true;})()");
                 waitFor(web, "Boolean(document.querySelector('#resultContent') && !document.getElementById('resultContent').hidden)");
+                waitFor(web, "document.getElementById('resultMeta').textContent === '자막 1개 · 00:00:03'");
+                assertEquals("Missing source must not block saving existing subtitles", "true",
+                        evaluate(web, "document.getElementById('resultPreview').disabled && " +
+                                "!document.querySelector('[data-export=srt]').disabled"));
                 assertViewport(web, "resultsView");
                 screenshot(context, "results-" + label);
 
@@ -78,8 +86,10 @@ public final class EditorialFullWebViewDeviceTest {
                 show(web, "navSettings", "settingsView");
                 assertViewport(web, "settingsView");
                 screenshot(context, "settings-" + label);
-                evaluate(web, "(function(){document.getElementById('apiSettings').open=true;return true;})()");
-                waitFor(web, "document.getElementById('apiSettings').open");
+                String settings = "true".equals(evaluate(web, "document.body.classList.contains('time-enabled')"))
+                        ? "timeDefaults" : "apiSettings";
+                evaluate(web, "(function(){document.getElementById('" + settings + "').open=true;return true;})()");
+                waitFor(web, "document.getElementById('" + settings + "').open");
                 assertViewport(web, "settingsView");
                 screenshot(context, "settings-expanded-" + label);
             }
@@ -113,7 +123,7 @@ public final class EditorialFullWebViewDeviceTest {
                 "true", evaluate(web, js));
     }
 
-    private static void waitFor(WebView web, String expression) throws Exception {
+    static void waitFor(WebView web, String expression) throws Exception {
         long deadline = System.currentTimeMillis() + 18000;
         while (System.currentTimeMillis() < deadline) {
             if ("true".equals(evaluate(web, expression))) return;
@@ -122,7 +132,7 @@ public final class EditorialFullWebViewDeviceTest {
         fail("Android WebView did not reach expected state: " + expression);
     }
 
-    private static String evaluate(WebView web, String javascript) throws Exception {
+    static String evaluate(WebView web, String javascript) throws Exception {
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<String> output = new AtomicReference<>();
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
@@ -134,7 +144,7 @@ public final class EditorialFullWebViewDeviceTest {
         return output.get();
     }
 
-    private static WebView findWebView(View root) {
+    static WebView findWebView(View root) {
         if (root instanceof WebView) return (WebView) root;
         if (root instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) root;
@@ -146,7 +156,7 @@ public final class EditorialFullWebViewDeviceTest {
         return null;
     }
 
-    private static void screenshot(Context context, String filename) throws Exception {
+    static void screenshot(Context context, String filename) throws Exception {
         Thread.sleep(750);
         EditorialNativeScreensDeviceTest.dismissLauncherAnrIfPresent();
         Bitmap bitmap=InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
