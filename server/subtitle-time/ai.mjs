@@ -33,8 +33,10 @@ function estimate(text, offset, duration) {
   });
 }
 
-export function openAi({ key, normalize, request }) {
-  check(typeof key === 'string' && key && typeof normalize === 'function' && typeof request === 'function', 'UNAVAILABLE', 503);
+// Shared by the M4A processor and the operator's pinned PCM fixture. The
+// Android service below exposes only file() and text(), never this PCM input.
+export function openAiWav({ key, request, onUsage }) {
+  check(typeof key === 'string' && key && typeof request === 'function', 'UNAVAILABLE', 503);
 
   async function send(path, body, signal) {
     const headers = { Authorization: 'Bearer ' + key };
@@ -63,6 +65,14 @@ export function openAi({ key, normalize, request }) {
           throw new TimeError('UNSUPPORTED_LANGUAGE', 422);
         }
         throw new TimeError('AI_FAILED', 502);
+      }
+      if (onUsage) {
+        const usage = data?.usage;
+        const number = value => Number.isFinite(value) ? value : null;
+        onUsage(path, path === '/audio/transcriptions'
+          ? { seconds: usage?.type === 'duration' ? number(usage.seconds) : null }
+          : { inputTokens: number(usage?.input_tokens), outputTokens: number(usage?.output_tokens),
+              cachedTokens: number(usage?.input_tokens_details?.cached_tokens) });
       }
       return data;
     } catch (error) {
@@ -105,6 +115,30 @@ export function openAi({ key, normalize, request }) {
     return out;
   }
 
+  async function transcribe(job, audio, offset, duration, signal) {
+    const form = new FormData();
+    form.set('file', new Blob([audio], { type: 'audio/wav' }), 'part.wav');
+    form.set('model', 'gpt-transcribe');
+    form.set('response_format', 'json');
+    // Script (Hans/Hant) is a writing choice, not a spoken regional locale.
+    // Preserve explicit ISO 639-3 and regional hints. Only auto omits the hint.
+    const source = job.sourceLanguage;
+    if (source !== 'auto') {
+      form.set('languages[]', ['zh-Hans', 'zh-Hant'].includes(source) ? 'zh' : source.toLowerCase());
+    }
+    const response = await send('/audio/transcriptions', form, signal);
+    check(typeof response?.text === 'string' && response.text.length <= 4096, 'AI_FAILED', 502);
+    const cues = estimate(response.text, offset, duration);
+    return job.targetLanguage && cues.length ? text(job, cues, signal) : cues;
+  }
+
+  return { text, transcribe };
+}
+
+export function openAi({ key, normalize, request }) {
+  check(typeof normalize === 'function', 'UNAVAILABLE', 503);
+  const { text, transcribe } = openAiWav({ key, request });
+
   async function file(job, index, bytes, signal) {
     const offset = index * CHUNK_MS;
     const duration = Math.min(CHUNK_MS, job.durationMs - offset);
@@ -126,20 +160,7 @@ export function openAi({ key, normalize, request }) {
       audio.writeUInt32LE(audio.length - WAV_HEADER, 40);
     }
     if (!audio.subarray(WAV_HEADER).some(sample => sample !== 0)) return [];
-    const form = new FormData();
-    form.set('file', new Blob([audio], { type: 'audio/wav' }), 'part.wav');
-    form.set('model', 'gpt-transcribe');
-    form.set('response_format', 'json');
-    // Script (Hans/Hant) is a writing choice, not a spoken regional locale.
-    // Preserve explicit ISO 639-3 and regional hints. Only auto omits the hint.
-    const source = job.sourceLanguage;
-    if (source !== 'auto') {
-      form.set('languages[]', ['zh-Hans', 'zh-Hant'].includes(source) ? 'zh' : source.toLowerCase());
-    }
-    const response = await send('/audio/transcriptions', form, signal);
-    check(typeof response?.text === 'string' && response.text.length <= 4096, 'AI_FAILED', 502);
-    const cues = estimate(response.text, offset, duration);
-    return job.targetLanguage && cues.length ? text(job, cues, signal) : cues;
+    return transcribe(job, audio, offset, duration, signal);
   }
 
   return { text, file };

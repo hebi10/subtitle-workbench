@@ -17,29 +17,29 @@ export class Workbench {
 
   async run(owner, action, body) {
     check(typeof owner === 'string' && /^[a-f0-9]{64}$/.test(owner), 'AUTH_REQUIRED', 401);
-    this.ledger.sweep();
+    await this.ledger.sweep(owner);
     if (action === 'account' || action === 'purchase') {
       if (action === 'purchase') {
-        check(this.billing.ready(), 'UNAVAILABLE', 503);
-        return { ...await this.billing.purchase(owner, body), salesEnabled: this.billing.ready() };
+        check(await this.billing.ready(), 'UNAVAILABLE', 503);
+        return { ...await this.billing.purchase(owner, body), salesEnabled: await this.billing.ready() };
       }
       fields(body, []);
-      return { ...this.ledger.account(owner), salesEnabled: this.billing.ready() };
+      return { ...await this.ledger.account(owner), salesEnabled: await this.billing.ready() };
     }
     check(['start', 'chunk', 'result', 'cancel'].includes(action), 'NOT_FOUND', 404);
     validateId(body?.jobId);
     const { jobId, index } = body;
     if (action === 'start') {
-      if (Object.keys(body).length === 1) return status(this.ledger.job(owner, jobId));
-      check(this.billing.ready(), 'UNAVAILABLE', 503);
+      if (Object.keys(body).length === 1) return status(await this.ledger.job(owner, jobId));
+      check(await this.billing.ready(), 'UNAVAILABLE', 503);
       const input = validateStart(body);
-      const job = this.ledger.start(owner, input);
+      const job = await this.ledger.start(owner, input);
       if (job.kind === 'file' || job.state !== 'held') return status(job);
       return this.process(job, 0, job.digest, signal => this.ai.text(job, input.cues, signal));
     }
     if (action === 'cancel') {
       fields(body, ['jobId']);
-      const job = this.ledger.release(owner, jobId);
+      const job = await this.ledger.release(owner, jobId);
       this.active.get(owner + jobId)?.controller.abort();
       return status(job);
     }
@@ -49,7 +49,7 @@ export class Workbench {
       return this.ledger.result(owner, jobId, index);
     }
     fields(body, ['jobId', 'index', 'audio']);
-    const job = this.ledger.job(owner, jobId);
+    const job = await this.ledger.job(owner, jobId);
     check(job.kind === 'file');
     check(job.state !== 'released' && job.expires > this.ledger.now(), 'EXPIRED', 409);
     check(index < job.chunks && index <= job.nextIndex, 'CONFLICT', 409);
@@ -58,7 +58,7 @@ export class Workbench {
     check(bytes.toString('base64') === body.audio);
     const digest = sha256(bytes);
     if (index < job.nextIndex) {
-      check(this.ledger.partDigest(owner, jobId, index) === digest, 'CONFLICT', 409);
+      check(await this.ledger.partDigest(owner, jobId, index) === digest, 'CONFLICT', 409);
       return status(job);
     }
     return this.process(job, index, digest, signal => this.ai.file(job, index, bytes, signal));
@@ -82,14 +82,17 @@ export class Workbench {
 
   async finish(job, index, digest, signal, work) {
     const { owner, jobId } = job;
+    let reserved = false;
     try {
-      this.ledger.reserveProvider(owner, job.kind === 'file' ? 30 : job.minutes * 60,
-        this.dailyMinutes, this.perAccountMinutes);
+      await this.ledger.reserveProvider(owner, job.kind === 'file' ? 30 : job.minutes * 60,
+        this.dailyMinutes, this.perAccountMinutes, { jobId, index, digest });
+      reserved = true;
       const cues = await work(signal);
       check(!signal.aborted, 'EXPIRED', 409);
-      return status(this.ledger.storePart(owner, jobId, index, digest, cues));
+      return status(await this.ledger.storePart(owner, jobId, index, digest, cues));
     } catch (error) {
-      this.ledger.release(owner, jobId);
+      // A conflicting instance must never release the request that owns the claim.
+      if (reserved || error.code === 'RATE_LIMITED') await this.ledger.release(owner, jobId, { index, digest });
       if (signal.aborted) throw new TimeError('EXPIRED', 409);
       if (error instanceof TimeError) throw error;
       throw new TimeError('AI_FAILED', 502);

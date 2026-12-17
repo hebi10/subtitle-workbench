@@ -8,6 +8,8 @@ docs/superpowers/
 docs/security/
 output/
 node_modules/
+.firebase/
+firebase-debug*.log
 ui-check-*.png
 
 .env

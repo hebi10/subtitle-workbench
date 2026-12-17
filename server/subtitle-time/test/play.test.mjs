@@ -115,12 +115,12 @@ test('a future or malformed refund cursor blocks sales and cannot be silently re
   const { billing, ledger, tick } = fixture(t);
   await billing.reconcile();
   tick(-1);
-  assert.equal(billing.ready(), false);
+  assert.equal(await billing.ready(), false);
   await assert.rejects(billing.reconcile(), { code: 'UNAVAILABLE' });
   tick(1);
-  assert.equal(billing.ready(), true);
+  assert.equal(await billing.ready(), true);
   ledger.setMeta('voidCursor', 'invalid');
-  assert.equal(billing.ready(), false);
+  assert.equal(await billing.ready(), false);
   await assert.rejects(billing.reconcile(), { code: 'UNAVAILABLE' });
   assert.equal(ledger.meta('voidCursor'), 'invalid');
 });
@@ -140,15 +140,15 @@ test('writes credit before consumption, concurrent duplicate claims stay idempot
 
 test('a failed page cannot advance the cursor or allow stale sales indefinitely', async t => {
   const { billing, play, ledger, tick } = fixture(t);
-  assert.equal(billing.ready(), false);
+  assert.equal(await billing.ready(), false);
   await billing.reconcile();
-  assert.equal(billing.ready(), true);
+  assert.equal(await billing.ready(), true);
   const before = ledger.meta('voidCursor');
   tick(3_600_001);
   play.voided = async () => ({ tokenPagination: { nextPageToken: 'same' } });
   await assert.rejects(billing.reconcile(), { code: 'UNAVAILABLE' });
   assert.equal(ledger.meta('voidCursor'), before);
-  assert.equal(billing.ready(), false);
+  assert.equal(await billing.ready(), false);
   tick(30 * 86_400_000);
   play.voided = async () => ({});
   await assert.rejects(billing.reconcile(), { code: 'UNAVAILABLE' });

@@ -69,7 +69,7 @@ export class Billing {
   constructor(ledger, play, { allowTest = false } = {}) {
     // Test credits and already-consumed receipts must never cross environments.
     const mode = allowTest ? 'test' : 'live';
-    const bound = ledger.meta('billingMode');
+    const bound = ledger.billingMode ?? ledger.meta('billingMode');
     if (bound === undefined) ledger.setMeta('billingMode', mode);
     else check(bound === mode, 'UNAVAILABLE', 503);
     this.ledger = ledger;
@@ -97,19 +97,19 @@ export class Billing {
   }
 
   async claim(owner, product, token) {
-    const existing = this.ledger.purchase(owner, product, token);
+    const existing = await this.ledger.purchase(owner, product, token);
     if (existing?.token === null) return this.ledger.account(owner);
     let consumption;
     try {
       consumption = verify(await this.play.read(token), owner, product, this.allowTest);
     } catch (error) {
-      if (existing && error.code === 'REVOKED') this.ledger.revoke(token);
+      if (existing && error.code === 'REVOKED') await this.ledger.revoke(token);
       throw error;
     }
     // Never import a consumed purchase into a fresh ledger. After a lost consume
     // response an existing encrypted receipt allows precisely this recovery.
     check(existing || consumption === UNCONSUMED, 'CONFLICT', 409);
-    this.ledger.grant(owner, product, token);
+    await this.ledger.grant(owner, product, token);
     if (consumption === UNCONSUMED) {
       try { await this.play.consume(product, token); }
       catch {
@@ -117,19 +117,19 @@ export class Billing {
         return this.ledger.account(owner);
       }
     }
-    this.ledger.consumed(token);
+    await this.ledger.consumed(token);
     return this.ledger.account(owner);
   }
 
-  ready() {
-    const synced = Number(this.ledger.meta('voidCursor'));
+  async ready() {
+    const synced = Number(await this.ledger.meta('voidCursor'));
     const age = this.ledger.now() - synced;
     return Number.isSafeInteger(synced) && synced > 0 && age >= 0 && age < 60 * MINUTE;
   }
 
   async reconcile() {
     const until = this.ledger.now();
-    const stored = this.ledger.meta('voidCursor');
+    const stored = await this.ledger.meta('voidCursor');
     const cursor = Number(stored);
     // Google's voided purchase feed is limited to 30 days. A longer gap
     // requires operator review, not an automatic reset of the high-water mark.
@@ -143,15 +143,15 @@ export class Billing {
       check(response && Array.isArray(response.voidedPurchases ?? []), 'UNAVAILABLE', 503);
       for (const item of response.voidedPurchases ?? []) {
         check(typeof item.purchaseToken === 'string' && item.purchaseToken, 'UNAVAILABLE', 503);
-        this.ledger.revoke(item.purchaseToken);
+        await this.ledger.revoke(item.purchaseToken);
       }
       page = response.tokenPagination?.nextPageToken;
       check(!page || (typeof page === 'string' && !seen.has(page)), 'UNAVAILABLE', 503);
       seen.add(page);
     } while (page);
-    this.ledger.setMeta('voidCursor', until);
+    await this.ledger.setMeta('voidCursor', until);
 
-    for (const row of this.ledger.pending()) {
+    for (const row of await this.ledger.pending()) {
       try {
         await this.purchase(row.owner, { productId: row.product, purchaseToken: row.token });
       } catch (error) {

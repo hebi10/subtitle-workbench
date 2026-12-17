@@ -83,9 +83,12 @@ test('text uses the maximum timestamp and keeps array order even when cues overl
 test('in-flight text request is shared, cancellation wins over a late provider reply', async t => {
   const { call, ai } = fixture(t);
   const gate = Promise.withResolvers();
-  ai.text = async () => { ai.texts++; return gate.promise; };
+  const started = Promise.withResolvers();
+  ai.text = async () => { ai.texts++; started.resolve(); return gate.promise; };
   const running = call('start', text);
   const duplicate = call('start', text);
+  // A Firestore write must commit before a concurrent status read can see the job.
+  await started.promise;
   assert.equal((await call('start', { jobId })).state, 'held');
   assert.equal((await call('cancel', { jobId })).state, 'released');
   gate.resolve([{ start: 0, end: 1, original: 'x', translated: 'translated' }]);

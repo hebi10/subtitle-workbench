@@ -10,6 +10,26 @@ permissions:
   contents: read
 
 jobs:
+  time-firestore:
+    name: Time credits on the Firestore emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check Firebase functions dependencies and exercise the isolated ledger
+        run: |
+          npm ci --ignore-scripts --prefix server
+          node --check server/subtitle-time/firebase.mjs
+          npx --yes firebase-tools@15.30.2 emulators:exec --only firestore --project demo-subtitle-time "node --test server/subtitle-time/integration/firestore.test.mjs"
   web:
     name: Web unit and UI tests
     runs-on: ubuntu-latest

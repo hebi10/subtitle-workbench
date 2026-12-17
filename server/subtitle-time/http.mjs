@@ -5,7 +5,9 @@ async function read(req) {
   check(declared == null || (/^\d+$/.test(declared) && Number(declared) <= MAX_BODY), 'INVALID_REQUEST', 413);
   const chunks = [];
   let length = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+  // The Functions Framework has already consumed the request stream.
+  const source = Buffer.isBuffer(req.rawBody) ? [req.rawBody] : req.iterator({ destroyOnReturn: false });
+  for await (const chunk of source) {
     length += chunk.length;
     check(length <= MAX_BODY, 'INVALID_REQUEST', 413);
     chunks.push(chunk);

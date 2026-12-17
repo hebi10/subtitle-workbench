@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { LedgerCipher } from './cipher.mjs';
 import { check, MAX_RESULT, productMinutes, sha256 } from './policy.mjs';
 
 export const HOLD_MS = 30 * 60_000;
@@ -43,11 +43,10 @@ const schema = `
 `;
 
 // All transitions are synchronous. No network or decoder runs inside a transaction.
-export class Ledger {
+export class Ledger extends LedgerCipher {
   constructor(db, key, now = Date.now, initialize = true) {
-    check(Buffer.isBuffer(key) && key.length === 32, 'UNAVAILABLE', 503);
+    super(key);
     this.db = db;
-    this.key = key;
     this.now = now;
     if (!initialize) {
       const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'").get();
@@ -77,21 +76,6 @@ export class Ledger {
 
   setMeta(name, value) {
     this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run(name, String(value));
-  }
-
-  seal(context, text) {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', this.key, iv);
-    cipher.setAAD(Buffer.from(context));
-    return Buffer.concat([iv, cipher.update(text, 'utf8'), cipher.final(), cipher.getAuthTag()]).toString('base64');
-  }
-
-  open(context, encoded) {
-    const bytes = Buffer.from(encoded, 'base64');
-    const decipher = createDecipheriv('aes-256-gcm', this.key, bytes.subarray(0, 12));
-    decipher.setAAD(Buffer.from(context));
-    decipher.setAuthTag(bytes.subarray(-16));
-    return Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString('utf8');
   }
 
   event(owner, reference, type, minutes, ticket = null) {
