@@ -1,0 +1,67 @@
+name: Check or create Subtitle Line Play product drafts
+on:
+  workflow_dispatch:
+    inputs:
+      main_sha:
+        description: Current verified main commit (40 lowercase hex characters)
+        required: true
+        type: string
+      operation:
+        description: Read the catalog or create missing KR drafts
+        type: choice
+        required: true
+        default: check
+        options:
+          - check
+          - create-drafts
+      approve_drafts:
+        description: Authorize creation of missing drafts without activation
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: subtitle-line-play-catalog
+  cancel-in-progress: false
+jobs:
+  catalog:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hebi10/subtitle-workbench' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.main_sha == github.sha && (inputs.operation == 'check' || (inputs.operation == 'create-drafts' && inputs.approve_drafts == true))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: google-play
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test catalog without credentials
+        run: node --test scripts/play-catalog/test/*.test.mjs
+      - name: Confirm exact commit before authentication
+        env:
+          EXPECTED: ${{ inputs.main_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$EXPECTED" ]]
+      - name: Authenticate only for the selected catalog operation
+        id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.PLAY_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Verify product state and KR prices
+        env:
+          OPERATION: ${{ inputs.operation }}
+          PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: node scripts/play-catalog/catalog.mjs "$OPERATION"
