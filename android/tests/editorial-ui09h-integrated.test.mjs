@@ -123,6 +123,13 @@ test('UI-09-H keeps all screen, security and screenshot provenance contracts', a
   assert.doesNotMatch(baseline, /\s-an\s/);
   assert.match(baseline, /ffprobe .*?-select_streams a:0/);
   assert.match(deviceFixture, /METADATA_KEY_HAS_AUDIO/);
+  assert.match(deviceFixture, /MediaStore\.Video\.Media\.getContentUri\(MediaStore\.VOLUME_EXTERNAL_PRIMARY\)/);
+  assert.match(deviceFixture, /try \(TestVideo video = new TestVideo\(context\)\)/);
+  const capture = await readFile(join(root, 'scripts/ui09a/capture-android.sh'), 'utf8');
+  assert.match(capture, /am wait-for-broadcast-barrier[\s\S]+EditorialUi09aStateMatrixDeviceTest/);
+  const pull = capture.indexOf('adb pull /sdcard/Android/data/com.haebi.subtitle/files/ui09a-state-matrix/');
+  assert.ok(pull >= 0 && pull < capture.indexOf("grep -q 'OK (1 test)'"),
+    'keep partial captures for diagnosing a failed matrix');
   assert.match(deviceFixture, /ui09a-state-matrix/);
   assert.match(deviceFixture, /getWritableDatabase\(\)\.delete\("jobs", "id=\?", args\)/);
 });

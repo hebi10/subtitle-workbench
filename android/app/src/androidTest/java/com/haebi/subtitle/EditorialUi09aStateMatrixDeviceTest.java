@@ -55,9 +55,10 @@ public final class EditorialUi09aStateMatrixDeviceTest {
         String label = (NativeDesignSystem.isDark(context) ? "dark" : "light") + "-font"
                 + Math.round(context.getResources().getConfiguration().fontScale * 100);
         List<String> inserted = new ArrayList<>();
-        Uri media = null;
-        try {
-            media = createTestVideo(context);
+        // Keep any preview/assertion failure primary if MediaStore cleanup also fails.
+        try (TestVideo video = new TestVideo(context)) {
+            video.publish(context);
+            Uri media = video.uri;
             FileDraftShareChecks.verify(context, media);
             String attached;
             try (ActivityScenario<MainActivity> scene = ActivityScenario.launch(MainActivity.class)) {
@@ -207,7 +208,7 @@ public final class EditorialUi09aStateMatrixDeviceTest {
             // Nested ActivityScenario launches can invalidate the original WebView instance.
             capturePreview(context, media, attached, label);
         } finally {
-            // Only remove our unique QA records and MediaStore video. Do not alter user data.
+            // Only remove this test's unique QA records.
             try (JobStore store = new JobStore(context)) {
                 for (String id : inserted) {
                     String[] args = {id};
@@ -217,7 +218,6 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                     store.getWritableDatabase().delete("jobs", "id=?", args);
                 }
             }
-            if (media != null) context.getContentResolver().delete(media, null, null);
         }
     }
 
@@ -239,18 +239,25 @@ public final class EditorialUi09aStateMatrixDeviceTest {
         return output;
     }
 
-    private static Uri createTestVideo(Context context) throws Exception {
-        ContentResolver resolver = context.getContentResolver();
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.MediaColumns.DISPLAY_NAME, "ui09a-test-video-" + System.nanoTime() + ".mp4");
-        values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/SubtitleUi09a");
-        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-        Uri result = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
-        assertNotNull("QA video must be written as a real content:// media item", result);
-        try {
+    private static final class TestVideo implements AutoCloseable {
+        private final ContentResolver resolver;
+        final Uri uri;
+
+        TestVideo(Context context) {
+            resolver = context.getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, "ui09a-test-video-" + System.nanoTime() + ".mp4");
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/SubtitleUi09a");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            // Use the writable volume, and keep the exact item returned by our own insert.
+            uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+            assertNotNull("QA video must be written as a real content:// media item", uri);
+        }
+
+        void publish(Context context) throws Exception {
             try (InputStream source = InstrumentationRegistry.getInstrumentation().getContext().getAssets().open("ui09a-video.mp4");
-                 OutputStream destination = resolver.openOutputStream(result)) {
+                 OutputStream destination = resolver.openOutputStream(uri)) {
                 assertNotNull(destination);
                 byte[] buffer = new byte[8192];
                 int read;
@@ -258,19 +265,19 @@ public final class EditorialUi09aStateMatrixDeviceTest {
             }
             ContentValues published = new ContentValues();
             published.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            assertEquals(1, resolver.update(result, published, null, null));
+            assertEquals(1, resolver.update(uri, published, null, null));
             try (MediaMetadataRetriever probe = new MediaMetadataRetriever()) {
-                probe.setDataSource(context, result);
+                probe.setDataSource(context, uri);
                 String duration = probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
                 assertNotNull("Real playable fixture duration", duration);
                 assertTrue("Video must cover 27 timed cues", Long.parseLong(duration) >= 36000);
                 assertTrue("Video estimate requires an audio track on the imported MediaStore item",
                         "yes".equalsIgnoreCase(probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)));
             }
-            return result;
-        } catch (Exception error) {
-            resolver.delete(result, null, null);
-            throw error;
+        }
+
+        @Override public void close() {
+            assertEquals("Remove only the video inserted by this test", 1, resolver.delete(uri, null, null));
         }
     }
 
