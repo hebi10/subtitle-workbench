@@ -7,8 +7,16 @@ runs:
       with:
         distribution: temurin
         java-version: '17'
-        cache: gradle
+    - name: Restore matching Android build dependencies
+      id: deps
+      uses: actions/cache/restore@v5
+      with:
+        key: android-debug-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+        path: |
+          ~/.gradle/wrapper/dists
+          ~/.gradle/caches/modules-2
     - name: Install the Android SDK and assemble both debug APKs
+      id: assemble
       shell: bash
       working-directory: android
       run: |
@@ -21,7 +29,30 @@ runs:
         log="$RUNNER_TEMP/android-debug-assembly.log"
         if ! "${build[@]}" 2>&1 | tee "$log"; then
           grep -Eq "Could not (GET|HEAD) 'https://repo\.maven\.apache\.org/maven2/[^']+'\. Received status code 429 " "$log" || exit 1
-          echo '::warning::Maven Central rate limit. Retrying APK assembly once in 60 seconds.'
+          echo '::warning::Maven Central rate limit. Waiting for another successful debug build to cache dependencies.'
+          echo 'limited=true' >> "$GITHUB_OUTPUT"
           sleep 60
-          "${build[@]}"
         fi
+    # Publish dependencies before instrumentation starts. Never cache APKs or test results.
+    - name: Share the resolved dependencies with parallel checks
+      if: steps.deps.outputs.cache-hit != 'true' && steps.assemble.outputs.limited != 'true'
+      uses: actions/cache/save@v5
+      with:
+        key: ${{ steps.deps.outputs.cache-primary-key }}
+        path: |
+          ~/.gradle/wrapper/dists
+          ~/.gradle/caches/modules-2
+    - name: Require a matching cache after a rate limit
+      if: steps.assemble.outputs.limited == 'true'
+      uses: actions/cache/restore@v5
+      with:
+        key: ${{ steps.deps.outputs.cache-primary-key }}
+        fail-on-cache-miss: true
+        path: |
+          ~/.gradle/wrapper/dists
+          ~/.gradle/caches/modules-2
+    - name: Assemble this checkout once without network access to Maven
+      if: steps.assemble.outputs.limited == 'true'
+      shell: bash
+      working-directory: android
+      run: ./gradlew --offline --no-daemon --max-workers=2 --console=plain assembleDebug assembleDebugAndroidTest

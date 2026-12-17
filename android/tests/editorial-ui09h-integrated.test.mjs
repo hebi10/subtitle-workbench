@@ -97,6 +97,24 @@ async function measure(page, device, screen, width, theme) {
   return { device, screen, width, theme, ...metrics };
 }
 
+test('Android CI reuses only Gradle dependencies from a successful build after a Maven rate limit', async () => {
+  const action = await readFile(join(root, '.github/actions/prepare-android-debug/action.yml'), 'utf8');
+  assert.match(action, /hashFiles\('android\/\*\*\/\*\.gradle'.*gradle-wrapper\.properties'/);
+  const build = action.indexOf('assembleDebug assembleDebugAndroidTest');
+  const save = action.indexOf('uses: actions/cache/save@');
+  const recovery = action.lastIndexOf('uses: actions/cache/restore@');
+  const initial = action.indexOf('uses: actions/cache/restore@');
+  assert.ok(initial >= 0 && initial < build && build < save && save < recovery);
+  assert.match(action.slice(build, save), /echo 'limited=true' >> "\$GITHUB_OUTPUT"/);
+  assert.equal(action.match(/if: steps\.assemble\.outputs\.limited == 'true'/g)?.length, 2);
+  assert.match(action, /cache-hit != 'true' && steps\.assemble\.outputs\.limited != 'true'/);
+  assert.match(action.slice(recovery), /fail-on-cache-miss: true/);
+  assert.equal(action.match(/key: .*steps\.deps\.outputs\.cache-primary-key/g)?.length, 2);
+  assert.equal(action.match(/~\/\.gradle\/caches\/modules-2/g)?.length, 3);
+  assert.doesNotMatch(action, /restore-keys:|\.apk|app\/build|gradle\.properties|cache: gradle/);
+  assert.match(action.slice(recovery), /--offline .*assembleDebug assembleDebugAndroidTest/);
+});
+
 test('Android CI limits the Maven retry to APK assembly and keeps verification mandatory', async () => {
   const action = await readFile(join(root, '.github/actions/prepare-android-debug/action.yml'), 'utf8');
   assert.match(action, /assembleDebug assembleDebugAndroidTest/);
