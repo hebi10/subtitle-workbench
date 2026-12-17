@@ -73,6 +73,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         store = new JobStore(this);
+        io.execute(store::fillMissingCueCounts);
         secrets = new SecretStore(this);
         cloud = new CloudAccessStore(this);
         fileGeneration = new FileGenerationSettings(this);

@@ -159,6 +159,13 @@ public class JobStoreTest {
             String another = store.importCues("keep-me",
                     new JSONArray("[{\"start\":0,\"end\":2,\"original\":\"two\"}]"));
             String pending = store.createPrepared("content://test/other", "pending", 60_000L, new JSONObject());
+            assertEquals(0, store.get(complete).getInt("totalChunks"));
+            assertEquals(1, store.get(complete).getInt("cueCount"));
+            JSONArray one = store.cues(complete);
+            store.saveEdited(complete, new JSONArray().put(one.get(0)).put(new JSONObject().put("start",1).put("end",3).put("original","two")));
+            assertEquals(2, store.get(complete).getInt("cueCount"));
+            store.saveEdited(complete, one);
+            assertEquals(1, store.get(complete).getInt("cueCount"));
             assertThrows(IllegalArgumentException.class, () -> store.deleteCompleted(pending));
             store.deleteCompleted(complete);
             assertThrows(IllegalArgumentException.class, () -> store.get(complete));
@@ -223,6 +230,9 @@ public class JobStoreTest {
             assertEquals("gpt-5.5", job.getJSONObject("settings").getString("translationModel"));
             assertTrue(store.hasTranslation("legacy", 0, 0));
             assertTrue(store.isChunkComplete("legacy", 0));
+            assertTrue(job.isNull("cueCount"));
+            store.fillMissingCueCounts();
+            assertEquals(1, store.get("legacy").getInt("cueCount"));
             assertEquals("이전 결과", store.cues("legacy").getJSONObject(0).getString("translated"));
             assertEquals(420_000L, job.getJSONObject("progress").getLong("processedMs"));
             assertEquals(0L, job.getJSONObject("progress").getLong("lastSavedAt"));
@@ -266,6 +276,9 @@ public class JobStoreTest {
             id = store.create("content://test/batches", "batches", 420_000L, new JSONObject());
             assertEquals(0, store.get(id).getJSONObject("progress").getInt("percent"));
             store.saveTranscription(id, 0, new JSONObject(), source, 2);
+            assertEquals(source.length(), store.get(id).getInt("cueCount"));
+            store.saveTranscription(id, 0, new JSONObject(), source, 2);
+            assertEquals(source.length(), store.get(id).getInt("cueCount"));
             assertEquals(50, store.get(id).getJSONObject("progress").getInt("percent"));
             JSONArray translated = new JSONArray();
             for (int i = 0; i < 30; i++) translated.put(new JSONObject(source.getJSONObject(i).toString()).put("translated", "번역 " + i));
@@ -354,6 +367,7 @@ public class JobStoreTest {
             assertTrue(reopened.hasTranscription(id, 0));
             assertEquals("completed", reopened.get(id).getString("status"));
             assertEquals("edited", reopened.cues(id).getJSONObject(0).getString("original"));
+            assertEquals(1, reopened.get(id).getInt("cueCount"));
             assertEquals(0.1, reopened.cues(id).getJSONObject(0).getDouble("start"), 0.001);
         }
     }
