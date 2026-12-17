@@ -127,6 +127,21 @@ test('rejects repeated page tokens and never assumes a failed or incomplete writ
   assert.equal(play.calls.at(-1).path, next);
 });
 
+test('distinguish failed inventory from an empty JSON catalog, without exposing details or writing', async () => {
+  for (const [response, code] of [
+    [() => new Response(''), 'LIST_EMPTY_HTTP_200'],
+    [() => new Response(null, { status: 204 }), 'LIST_EMPTY_HTTP_204'],
+    [() => new Response('private'), 'LIST_NON_JSON_HTTP_200'],
+    [() => { throw new Error('private', { cause: { code: 'ECONNRESET' } }); }, 'LIST_ECONNRESET'],
+    [() => { throw new Error('private', { cause: { code: 'private' } }); }, 'LIST_PLAY_REQUEST_FAILED'],
+  ]) {
+    let calls = 0;
+    const request = async () => { calls++; return response(); };
+    await assert.rejects(catalog(['create-drafts'], { token: 'fixture', request }), { message: code });
+    assert.equal(calls, 1);
+  }
+});
+
 test('missing credentials, broken responses and authorization failures expose no server details', async () => {
   const play = fixture();
   play.token = '';
