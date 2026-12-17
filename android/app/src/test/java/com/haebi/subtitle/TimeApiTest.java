@@ -73,6 +73,11 @@ public final class TimeApiTest {
         assertEquals(409, known.status);
         assertEquals("INSUFFICIENT_MINUTES", known.code);
         assertFalse(known.getMessage().contains("private"));
+        TimeApi.Failure language = assertThrows(TimeApi.Failure.class,
+                () -> TimeApi.parseResponse(422, "{\"error\":\"UNSUPPORTED_LANGUAGE\",\"detail\":\"private\"}"));
+        assertEquals("UNSUPPORTED_LANGUAGE", language.code);
+        assertTrue(language.getMessage().contains("자동 감지"));
+        assertFalse(language.getMessage().contains("private"));
         TimeApi.Failure unknown = assertThrows(TimeApi.Failure.class,
                 () -> TimeApi.parseResponse(503, "{\"error\":\"private\"}"));
         assertFalse(unknown.code.contains("private"));

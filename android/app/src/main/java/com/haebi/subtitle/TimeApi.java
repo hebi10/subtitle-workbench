@@ -188,6 +188,7 @@ final class TimeApi {
                 case "NOT_FOUND": return "해당 작업을 찾을 수 없어요.";
                 case "NOT_READY": return "처리 중이에요. 잠시 후 다시 확인해 주세요.";
                 case "NO_SPEECH": return "인식할 수 있는 음성이 없어요. 다른 구간이나 파일을 선택해 주세요.";
+                case "UNSUPPORTED_LANGUAGE": return "선택한 원본 언어를 인식할 수 없어요. 자동 감지나 다른 언어를 선택해 주세요.";
                 case "AI_FAILED": return "AI 자막 처리를 마치지 못했어요. 잠시 후 다시 시도해 주세요.";
                 case "RATE_LIMITED": return "요청이 많아요. 잠시 후 다시 시도해 주세요.";
                 case "NETWORK": return "서버에 연결하지 못했어요. 네트워크를 확인하고 새로고침해 주세요.";

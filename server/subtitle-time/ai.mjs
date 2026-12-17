@@ -44,7 +44,9 @@ export function openAi({ key, normalize, request }) {
         method: 'POST', headers, body, redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(75_000)]),
       });
-      if (!response.ok) {
+      const checkLanguage = (response.status === 400 || response.status === 422) &&
+        body instanceof FormData && body.has('languages[]');
+      if (!response.ok && !checkLanguage) {
         await response.body?.cancel();
         throw new TimeError('AI_FAILED', 502);
       }
@@ -55,8 +57,16 @@ export function openAi({ key, normalize, request }) {
         check(size <= 1024 * 1024, 'AI_FAILED', 502);
         chunks.push(chunk);
       }
-      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    } catch {
+      const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (checkLanguage) {
+        if (/^languages?(?:\[\d*\]|\.\d+)?$/.test(data?.error?.param)) {
+          throw new TimeError('UNSUPPORTED_LANGUAGE', 422);
+        }
+        throw new TimeError('AI_FAILED', 502);
+      }
+      return data;
+    } catch (error) {
+      if (error instanceof TimeError && error.code === 'UNSUPPORTED_LANGUAGE') throw error;
       throw new TimeError('AI_FAILED', 502);
     }
   }
@@ -120,8 +130,12 @@ export function openAi({ key, normalize, request }) {
     form.set('file', new Blob([audio], { type: 'audio/wav' }), 'part.wav');
     form.set('model', 'gpt-transcribe');
     form.set('response_format', 'json');
-    const language = job.sourceLanguage.split('-')[0];
-    if (/^[a-z]{2}$/.test(language)) form.set('languages[]', language);
+    // Script (Hans/Hant) is a writing choice, not a spoken regional locale.
+    // Preserve explicit ISO 639-3 and regional hints. Only auto omits the hint.
+    const source = job.sourceLanguage;
+    if (source !== 'auto') {
+      form.set('languages[]', ['zh-Hans', 'zh-Hant'].includes(source) ? 'zh' : source.toLowerCase());
+    }
     const response = await send('/audio/transcriptions', form, signal);
     check(typeof response?.text === 'string' && response.text.length <= 4096, 'AI_FAILED', 502);
     const cues = estimate(response.text, offset, duration);

@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Ledger, HOLD_MS } from '../ledger.mjs';
 import { sha256 } from '../policy.mjs';
 import { Workbench } from '../service.mjs';
+import { openAi } from '../ai.mjs';
 
 const account = sha256('sample');
 const jobId = '68c3ae82-f429-4a29-8156-4ee938a384be';
@@ -108,6 +109,28 @@ test('upstream failure, silent audio and expiry release exactly once, discard pa
     await assert.rejects(call('result', { jobId, index: 0 }), { code: 'EXPIRED' });
     assert.equal((await call('account', {})).availableMinutes, 30);
   }
+});
+
+test('a rejected language releases time once and does not retry in auto mode', async t => {
+  const { call, ai } = fixture(t);
+  let requests = 0;
+  ai.file = openAi({
+    key: 'fixture',
+    normalize: async () => ({ audio: Buffer.alloc(44 + 30 * 32_000, 1) }),
+    request: async () => {
+      requests++;
+      return Response.json({ error: { param: 'languages[0]', message: 'private upstream detail' } }, { status: 400 });
+    },
+  }).file;
+  await call('start', { ...file, sourceLanguage: 'fil' });
+  const input = { ...first, audio: Buffer.from('....ftypM4A ').toString('base64') };
+  await assert.rejects(call('chunk', input), { code: 'UNSUPPORTED_LANGUAGE', message: 'UNSUPPORTED_LANGUAGE' });
+  assert.equal((await call('cancel', { jobId })).state, 'released');
+  assert.equal(requests, 1);
+  const wallet = await call('account', {});
+  assert.equal(wallet.availableMinutes, 30);
+  assert.equal(wallet.heldMinutes, 0);
+  assert.deepEqual(wallet.history.map(event => event.type), ['release', 'hold', 'credit']);
 });
 
 test('stale Play reconciliation blocks purchases and new work while permitting recovery and cancellation', async t => {

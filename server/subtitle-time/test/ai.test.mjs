@@ -28,7 +28,7 @@ test('transcription is operator-scoped, absolute estimated timestamps and option
   assert.equal(calls.length, 2);
   assert.equal(calls[0].url, 'https://api.openai.com/v1/audio/transcriptions');
   assert.equal(calls[0].options.body.get('model'), 'gpt-transcribe');
-  assert.equal(calls[0].options.body.get('languages[]'), 'zh');
+  assert.equal(calls[0].options.body.get('languages[]'), 'zh-cn');
   assert.equal(calls[1].url, 'https://api.openai.com/v1/responses');
   const payload = JSON.parse(calls[1].options.body);
   assert.equal(payload.model, 'gpt-6-luna');
@@ -39,6 +39,17 @@ test('transcription is operator-scoped, absolute estimated timestamps and option
   assert.equal(cues.at(-1).end, 60);
   assert.equal(cues[0].timingAccuracy, 'estimated');
   assert.equal(cues[0].translated, '번역 ' + cues[0].original);
+});
+
+test('explicit language hints survive the Android to transcription boundary', async () => {
+  const { ai, calls } = fake();
+  for (const [sourceLanguage, expected] of [
+    ['ko', 'ko'], ['yue', 'yue'], ['cmn', 'cmn'], ['fil', 'fil'], ['ar', 'ar'],
+    ['zh-TW', 'zh-tw'], ['zh-HK', 'zh-hk'], ['zh-Hans', 'zh'], ['zh-Hant', 'zh'], ['auto', null],
+  ]) {
+    await ai.file({ ...job, sourceLanguage, targetLanguage: '' }, 0, m4a, signal);
+    assert.equal(calls.at(-1).options.body.get('languages[]'), expected, sourceLanguage);
+  }
 });
 
 test('duration mismatch is rejected before upstream work, codec padding is trimmed, PCM silence costs no API calls', async () => {
