@@ -13,8 +13,8 @@ SCREENS = [
     'results-with-real-video', 'editor-with-27-cues', 'editor-cue-second-page',
     'results-without-video', 'editor-without-video', 'settings-collapsed',
     'settings-expanded', 'jobs-seeded-running-status-no-worker',
-    'video-default', 'video-prepared', 'preview-real-video',
-    'settings-personal-form', 'settings-relay-form', 'settings-subscriptions',
+    'video-default', 'video-estimate', 'preview-real-video',
+    'settings-time-policy', 'settings-account', 'settings-subscriptions',
     'editor-inline-preview',
 ]
 NATIVE = ['on-device', 'cloud-live', 'vosk-local']

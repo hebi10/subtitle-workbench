@@ -11,6 +11,8 @@ const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = resolve(process.env.STORE_CAPTURE_OUTPUT || join(root, 'output/play-store-captures'));
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const routes = {
+  '/play-update-policy.js': 'android/web/play-update-policy.js',
+  '/time-account.js': 'android/web/time-account.js', '/time-languages.js': 'android/web/time-languages.js',
   '/': 'android/web/index.html', '/app.js': 'android/web/app.js', '/styles.css': 'android/web/styles.css', '/editorial-mark-white.png': 'android/web/editorial-mark-white.png',
   '/shared/core.js': 'src/core.js', '/shared/subtitle-editor.js': 'src/subtitle-editor.js',
   '/shared/edit-history.js': 'src/edit-history.js', '/shared/subtitle-player.js': 'src/subtitle-player.js',
@@ -41,6 +43,9 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript({ path: join(root, 'android/web/mock-bridge.js') });
   await page.goto('http://127.0.0.1:' + server.address().port);
+  await page.evaluate(() => sessionStorage.setItem('mockNative.paidEnabled', 'true'));
+  await page.reload();
+  await page.waitForFunction(() => document.body.classList.contains('time-enabled'));
   await page.locator('.job').first().waitFor();
   await page.evaluate(() => {
     const complete = window.mockNative.jobs.find(job => job.id === 'complete-1');
@@ -73,8 +78,12 @@ try {
     assert.equal(bytes.readUInt32BE(20), 1920, file + ': height');
     captures.push({ file, purpose, width: 1080, height: 1920, sha256: createHash('sha256').update(bytes).digest('hex'), scrollY });
   }
+  await page.evaluate(() => { window.mockNative.loginBalance = 24; });
+  await page.locator('#navSettings').click();
+  await page.locator('#timeLogin').click();
+  await page.waitForFunction(() => document.getElementById('timeBalance').textContent.includes('24분'));
   await page.locator('#navVideo').click();
-  await capture('01-video.png', '영상 추가와 마이크 자막 진입', '#videoView');
+  await capture('01-video.png', '영상 추가와 무료 자막 불러오기', '#videoView');
   await page.locator('#navJobs').click();
   await capture('02-jobs.png', '일시정지 작업과 완료 작업 관리', '#jobsView');
   await page.locator('#navResults').click();
@@ -85,7 +94,13 @@ try {
   await page.locator('.cue textarea').first().waitFor();
   await capture('04-editor.png', '원문·번역과 자막 시간 편집', '#editorView', 350);
   await page.locator('#navSettings').click();
-  await capture('05-settings.png', 'API 연결과 기본값 관리', '#settingsView');
+  await capture('05-settings.png', '이용 시간과 다음 작업 기본값 관리', '#settingsView');
+  await page.locator('#navVideo').click();
+  await page.locator('#timeEntry').click();
+  await page.waitForFunction(() => document.getElementById('timeConfirm').textContent.includes('1,500원')
+    && !document.getElementById('timeConfirm').disabled);
+  await capture('06-time.png', '모의 충전 화면과 30분 최소 금액', '#timeDialog');
+  assert.ok(await page.evaluate(() => !window.mockNative.calls.some(c => c.method === 'timeBuy')));
   assert.deepEqual(errors, [], 'No uncaught app errors during capture');
   const sources = [];
   for (const file of [...new Set(Object.values(routes)), 'android/web/mock-bridge.js']) {
@@ -95,7 +110,7 @@ try {
     language: 'ko-KR', capturedAt: new Date().toISOString(),
     source: {
       type: 'real-android-web-ui-with-native-bridge-fixture',
-      note: 'Actual Android WebView HTML/CSS/JS rendered in Chromium. Native bridge responses use the existing browser verification fixture. Example filenames and subtitle text are illustrative seeded data. No AI-generated interface, native-screen simulation, inference output claim, crop, or image stretch.',
+      note: 'Android WebView HTML/CSS/JS rendered in Chromium with mock bridge data. Filenames, captions, login, balance and prices are illustrative. No Play account or payment was used. No image crop or stretch.',
       commit: process.env.GITHUB_SHA || null,
       workflowRunId: process.env.GITHUB_RUN_ID || null,
       viewport: { width: 432, height: 768, deviceScaleFactor: 2.5 },

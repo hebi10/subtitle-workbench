@@ -115,11 +115,20 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                 evaluate(web, "document.getElementById('prevJobs').click();true");
 
                 show(web, "navVideo", "videoView");
-                waitFor(web, "!document.getElementById('pickVideo').disabled && !document.getElementById('preparedJobsHeading').hidden");
+                waitFor(web, "document.body.classList.contains('time-enabled') && !document.getElementById('pickVideo').disabled");
+                assertEquals("Legacy unquoted jobs are not resubmitted", "true", evaluate(web,
+                        "document.getElementById('preparedJobsHeading').hidden && document.getElementById('preparedJobs').hidden"));
                 capture(context, "video-default-" + label, web);
-                evaluate(web, "document.querySelector('#preparedJobs .prepared-editor').open=true;document.getElementById('preparedJobs').scrollIntoView({block:'start'});true");
-                waitFor(web, "Boolean(document.querySelector('#preparedJobs .prepared-editor[open]'))");
-                capture(context, "video-prepared-" + label, web);
+                FileDraftMedia drafts = new FileDraftMedia(context);
+                FileDraft selected = drafts.select(media, false);
+                try {
+                    refresh(web);
+                    waitFor(web, "document.getElementById('timeEstimate').textContent.includes('1분') && "
+                            + "document.getElementById('timeSource').getClientRects().length > 0");
+                    evaluate(web, "document.getElementById('timeDraft').scrollIntoView({block:'center'});true");
+                    capture(context, "video-estimate-" + label, web);
+                } finally { drafts.clear(selected.id); }
+                refresh(web);
 
                 show(web, "navResults", "resultsView");
                 selectResult(web, attached, VIDEO);
@@ -165,18 +174,17 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                 capture(context, "editor-without-video-" + label, web);
 
                 show(web, "navSettings", "settingsView");
-                evaluate(web, "document.getElementById('apiSettings').open=false;true");
+                waitFor(web, "document.getElementById('timeAccount').getClientRects().length > 0");
+                assertEquals("true", evaluate(web, "document.getElementById('apiSettings').hidden && document.getElementById('fileGenerationSettings').hidden"));
                 capture(context, "settings-collapsed-" + label, web);
-                evaluate(web, "document.getElementById('apiSettings').open=true;true");
+                evaluate(web, "document.getElementById('timeDefaults').open=true;document.getElementById('timeDefaults').scrollIntoView({block:'center'});true");
                 capture(context, "settings-expanded-" + label, web);
-                evaluate(web, "document.getElementById('apiSettings').scrollIntoView({block:'start'});true");
-                capture(context, "settings-personal-form-" + label, web);
-                evaluate(web, "(()=>{const mode=document.getElementById('cloudMode');mode.value='relay';mode.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
-                waitFor(web, "Boolean(!document.getElementById('reviewRelaySettings').hidden && document.getElementById('reviewRelayCode').value==='')");
-                evaluate(web, "document.getElementById('apiSettings').scrollIntoView({block:'start'});true");
-                capture(context, "settings-relay-form-" + label, web);
-                // Do not save a connection, request model access, or trigger purchase.
-                evaluate(web, "document.getElementById('apiSettings').open=false;document.getElementById('privacySettings').open=true;document.getElementById('privacySettings').scrollIntoView({block:'start'});true");
+                evaluate(web, "document.getElementById('timeDefaults').open=false;document.getElementById('timeInfo').open=true;document.getElementById('timeInfo').scrollIntoView({block:'start'});true");
+                capture(context, "settings-time-policy-" + label, web);
+                evaluate(web, "document.getElementById('timeInfo').open=false;document.getElementById('timeManage').open=true;document.getElementById('timeManage').scrollIntoView({block:'start'});true");
+                capture(context, "settings-account-" + label, web);
+                // Do not log in, register credentials, use a paid API or trigger purchase.
+                evaluate(web, "document.getElementById('timeManage').open=false;document.getElementById('privacySettings').open=true;document.getElementById('privacySettings').scrollIntoView({block:'start'});true");
                 capture(context, "settings-subscriptions-" + label, web);
 
                 // Seed only a UI status; no service starts, no network or audio requests.
