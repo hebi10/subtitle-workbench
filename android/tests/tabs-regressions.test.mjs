@@ -332,7 +332,7 @@ regression('the selected partial result refreshes saved cues and becomes editabl
     job.status = 'completed'; job.stage = 'completed'; job.completedChunks = 22;
     window.nativeEvent({ type: 'status' });
   });
-  await page.waitForFunction(() => document.getElementById('resultMeta').textContent.includes('완료'));
+  await page.waitForFunction(() => document.getElementById('resultStateBadge').textContent.includes('완료'));
   await page.locator('#editResult').click();
   await page.locator('#editorView').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.cue textarea').first().isDisabled(), false);
@@ -388,7 +388,7 @@ regression('a failed completion refresh retries and retains the final cue on the
     window.nativeEvent({ type: 'status' });
   });
   await page.waitForFunction(() => document.getElementById('appMessage').textContent.includes('테스트 완료 자막 로드 실패'));
-  const incorrectlyEditable = (await page.locator('#resultMeta').textContent()).includes('완료') && !(await page.locator('#editResult').isDisabled());
+  const incorrectlyEditable = (await page.locator('#resultStateBadge').textContent()).includes('완료') && !(await page.locator('#editResult').isDisabled());
   assert.equal(incorrectlyEditable, false, 'failed loading must not expose a stale completed editor');
   await page.evaluate(() => window.nativeEvent({ type: 'status' }));
   await page.waitForFunction(() => document.getElementById('resultMeta').textContent.includes('자막 3개'));

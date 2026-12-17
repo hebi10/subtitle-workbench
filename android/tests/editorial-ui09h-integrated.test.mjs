@@ -295,7 +295,7 @@ test('UI-10-H traces all eight Android screen contracts plus the browser three-t
     readFile(join(root, 'assets/play-store/ko-KR/manifest.json'), 'utf8'),
   ]);
   for (const id of ['videoView', 'jobsView', 'resultsView', 'editorView', 'settingsView',
-    'jobsSearch', 'jobsStatusFilter', 'jobsSort', 'resultExportStatus', 'settingsConnectionHealth']) {
+    'jobsSearch', 'jobsQuickFilters', 'jobsSort', 'resultExportStatus', 'settingsConnectionHealth']) {
     assert.equal((view.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1, id);
   }
   assert.match(actions, /function filteredJobsForList\(\)/);
@@ -380,13 +380,13 @@ test('SW-DESIGN-01 quick filters and result rows use existing authoritative sele
     await page.locator('#navJobs').click();
     const filters = page.locator('#jobsQuickFilters');
     await filters.locator('[data-job-filter="completed"]').click();
-    assert.equal(await page.locator('#jobsStatusFilter').inputValue(), 'completed');
+    assert.equal(await filters.locator('[data-job-filter="completed"]').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#jobList .job').count(), 1);
     assert.equal(await page.locator('#jobList .job').getAttribute('data-job-id'), 'complete-1');
     assert.equal(await filters.locator('[aria-pressed="true"]').count(), 1);
-    await page.locator('#jobsBrowse > summary').click();
-    await page.locator('#jobsStatusFilter').selectOption('paused');
-    assert.equal(await filters.locator('[aria-pressed="true"]').count(), 0);
+    await filters.locator('[data-job-filter="paused"]').click();
+    assert.equal(await filters.locator('[aria-pressed="true"]').count(), 1);
+    assert.equal(await filters.locator('[data-job-filter="paused"]').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#jobList .job').getAttribute('data-job-id'), 'partial-1');
     await filters.locator('[data-job-filter="all"]').click();
     assert.equal(await page.locator('#jobList .job').count(), 2);

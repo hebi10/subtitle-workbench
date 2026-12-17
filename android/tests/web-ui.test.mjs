@@ -215,7 +215,9 @@ test('Android WebView UI with a mock native bridge', { skip: !process.env.PLAYWR
       window.nativeEvent({ type: 'status' });
     });
     await page.waitForFunction(() => document.querySelector('.job[data-job-id="partial-1"]').textContent.includes('진행률을 기다리는 중'));
-    assert.match(await page.locator('.job[data-job-id="partial-1"]').innerText(), /03:00:00 · 26구간/);
+    const partialCard = page.locator('.job[data-job-id="partial-1"]');
+    assert.match(await partialCard.locator('.job-meta-text').innerText(), /자막 2개 · 03:00:00/);
+    assert.match(await partialCard.locator('.job-inspection').textContent(), /처리 구간2 \/ 26/);
     await page.evaluate(() => { window.mockNative.jobs[1].progress.extractionPercent = 37; window.nativeEvent({ type: 'status' }); });
     await page.waitForFunction(() => document.querySelector('.job[data-job-id="partial-1"]').textContent.includes('37%'));
     assert.equal(await page.locator('.job[data-job-id="partial-1"]').locator('progress').getAttribute('value'), '12.5');

@@ -118,6 +118,7 @@ test('4-A Android status, export cancel, and deletion confirmations preserve rec
 
     await page.locator('#navJobs').click();
     const card = page.locator('#jobList .job[data-job-id="complete-1"]');
+    await card.locator('.job-more > summary').click();
     await card.getByRole('button', { name: '기록 삭제', exact: true }).click();
     assert.match(await card.locator('.delete-warning').innerText(), /원본 영상은 삭제하지 않습니다/);
     const confirm = card.getByRole('button', { name: '삭제 확인', exact: true });
