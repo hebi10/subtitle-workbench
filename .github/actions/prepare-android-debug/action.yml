@@ -1,0 +1,27 @@
+name: Prepare Android debug APKs
+description: Build the app and instrumentation APKs before starting tests or the emulator
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+        cache: gradle
+    - name: Install the Android SDK and assemble both debug APKs
+      shell: bash
+      working-directory: android
+      run: |
+        set -euo pipefail
+        SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+        test -n "$SDKMANAGER"
+        "$SDKMANAGER" --install 'platforms;android-36' 'build-tools;35.0.0'
+        chmod +x ./gradlew
+        build=(./gradlew --no-daemon --max-workers=2 --console=plain assembleDebug assembleDebugAndroidTest)
+        log="$RUNNER_TEMP/android-debug-assembly.log"
+        if ! "${build[@]}" 2>&1 | tee "$log"; then
+          grep -Eq "Could not (GET|HEAD) 'https://repo\.maven\.apache\.org/maven2/[^']+'\. Received status code 429 " "$log" || exit 1
+          echo '::warning::Maven Central rate limit. Retrying APK assembly once in 60 seconds.'
+          sleep 60
+          "${build[@]}"
+        fi

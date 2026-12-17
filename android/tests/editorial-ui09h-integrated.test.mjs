@@ -97,6 +97,19 @@ async function measure(page, device, screen, width, theme) {
   return { device, screen, width, theme, ...metrics };
 }
 
+test('Android CI limits the Maven retry to APK assembly and keeps verification mandatory', async () => {
+  const action = await readFile(join(root, '.github/actions/prepare-android-debug/action.yml'), 'utf8');
+  assert.match(action, /assembleDebug assembleDebugAndroidTest/);
+  assert.match(action, /Received status code 429/);
+  assert.doesNotMatch(action, /connectedDebugAndroidTest|testDebugUnitTest|lintDebug|continue-on-error/);
+  for (const name of ['verify', 'android-time-admission', 'ui09a-state-baseline', 'offline-vosk-real-model']) {
+    const source = await readFile(join(root, '.github/workflows/' + name + '.yml'), 'utf8');
+    const setup = source.indexOf('uses: ./.github/actions/prepare-android-debug');
+    const check = source.indexOf(name === 'verify' ? 'testDebugUnitTest lintDebug' : 'uses: reactivecircus/android-emulator-runner');
+    assert.ok(setup >= 0 && check > setup, name + ' must assemble before testing');
+  }
+});
+
 test('UI-09-H keeps all screen, security and screenshot provenance contracts', async () => {
   const [web, mobile, release, baseline, deviceFixture] = await Promise.all([
     readFile(join(root, 'index.html'), 'utf8'),
@@ -125,6 +138,8 @@ test('UI-09-H keeps all screen, security and screenshot provenance contracts', a
   assert.match(deviceFixture, /METADATA_KEY_HAS_AUDIO/);
   assert.match(deviceFixture, /MediaStore\.Video\.Media\.getContentUri\(MediaStore\.VOLUME_EXTERNAL_PRIMARY\)/);
   assert.match(deviceFixture, /try \(TestVideo video = new TestVideo\(context\)\)/);
+  assert.match(deviceFixture, /drafts\.copy\(selected, new CancellationSignal\(\),/);
+  assert.match(deviceFixture, /Uri media = retainTestVideo\(context\);[\s\S]*capturePreview\(context, media, attached, label\)/);
   const capture = await readFile(join(root, 'scripts/ui09a/capture-android.sh'), 'utf8');
   assert.match(capture, /am wait-for-broadcast-barrier[\s\S]+EditorialUi09aStateMatrixDeviceTest/);
   const pull = capture.indexOf('adb pull /sdcard/Android/data/com.haebi.subtitle/files/ui09a-state-matrix/');

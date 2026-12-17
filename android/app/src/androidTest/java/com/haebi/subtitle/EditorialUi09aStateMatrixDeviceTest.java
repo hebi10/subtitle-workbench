@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.view.View;
@@ -55,11 +56,9 @@ public final class EditorialUi09aStateMatrixDeviceTest {
         String label = (NativeDesignSystem.isDark(context) ? "dark" : "light") + "-font"
                 + Math.round(context.getResources().getConfiguration().fontScale * 100);
         List<String> inserted = new ArrayList<>();
-        // Keep any preview/assertion failure primary if MediaStore cleanup also fails.
-        try (TestVideo video = new TestVideo(context)) {
-            video.publish(context);
-            Uri media = video.uri;
-            FileDraftShareChecks.verify(context, media);
+        Uri media = retainTestVideo(context);
+        try (AutoCloseable cleanup = () -> assertEquals("Remove the private QA copy", 1,
+                context.getContentResolver().delete(media, null, null))) {
             String attached;
             try (ActivityScenario<MainActivity> scene = ActivityScenario.launch(MainActivity.class)) {
                 AtomicReference<WebView> reference = new AtomicReference<>();
@@ -239,6 +238,27 @@ public final class EditorialUi09aStateMatrixDeviceTest {
         return output;
     }
 
+    // Exercise the same private-copy path as a temporary picker grant. The published
+    // test source is gone before either player opens, including after Activity recreation.
+    private static Uri retainTestVideo(Context context) throws Exception {
+        FileDraftMedia drafts = new FileDraftMedia(context);
+        try (TestVideo video = new TestVideo(context)) {
+            video.publish(context);
+            FileDraftShareChecks.verify(context, video.uri);
+            FileDraft selected = drafts.select(video.uri, false);
+            try {
+                FileDraft copy = drafts.copy(selected, new CancellationSignal(), percent -> {});
+                Uri retained = Uri.parse(copy.uri);
+                assertEquals(context.getPackageName() + ".draft-media", retained.getAuthority());
+                assertTrue(copy.durable && drafts.readable(copy));
+                assertEquals(selected.durationMs, copy.durationMs);
+                return retained;
+            } finally {
+                drafts.clear(selected.id);
+            }
+        }
+    }
+
     private static final class TestVideo implements AutoCloseable {
         private final ContentResolver resolver;
         final Uri uri;
@@ -344,6 +364,9 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                     PlayerView playerView = findPlayerView(activity.findViewById(android.R.id.content));
                     if (playerView == null || playerView.getPlayer() == null) return;
                     Player player = playerView.getPlayer();
+                    if (player.getPlayerError() != null) {
+                        fail("Media3 could not open the retained QA video: " + player.getPlayerError().getErrorCodeName());
+                    }
                     if (player.getPlaybackState() == Player.STATE_READY && player.getDuration() >= 36000L) {
                         player.pause();
                         player.seekTo(1000L);
