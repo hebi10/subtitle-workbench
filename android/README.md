@@ -2,6 +2,17 @@
 
 Android 8.0(API 26) 이상용 앱입니다. 새 작업은 최대 3시간(180분) 영상·오디오를 지원합니다. 기존 브라우저 앱과 별도로 빌드하며 자막 편집·SRT/VTT/JSON 처리 모듈을 공유합니다.
 
+## SUB-038 · 이용 시간 버전
+
+기본 빌드에서는 자막 가져오기, 직접 편집, 저장을 로그인 없이 사용할 수 있습니다. 새 AI 생성·번역은 계정에 충전한 시간을 사용합니다. 기존 개인 키·테스트 연결·기기 모델·마이크로 새 작업을 만들 수 없습니다. 이전 버전의 완료본과 편집본은 그대로 유지됩니다.
+
+1. [서버 운영 안내](../server/subtitle-time/README.md)의 Google 웹 클라이언트 ID와 전용 HTTPS 원점을 준비합니다. 두 값은 공개 식별 정보입니다. 운영자 API 키나 Google 인증 비밀값을 앱·저장소에 넣지 마세요.
+2. Gradle 속성 `SW_TIME_ORIGIN`과 `SW_TIME_CLIENT_ID`를 함께 설정합니다. 비어 있는 일반 디버그 빌드는 무료 편집만 허용합니다. 서명용 빌드는 두 값이 없으면 중단합니다. 기존 광고·구독·서명 검증도 그대로 적용됩니다.
+3. 한국 기준 30~180분을 10분 간격으로 선택합니다. 가격은 Play에서 읽으며 분당 50원과 일치해야 합니다. 12분 30초의 영상은 한 언어 번역 포함 13분입니다. 별도 번역은 자막의 마지막 종료 시각을 표시한 뒤 동의받습니다.
+4. `PaidAdmissionDeviceTest`와 `JobStoreTest`는 일반 디버그에서 확인합니다. 이전 방식의 회귀 계측에만 `-PSW_LEGACY_REGRESSION=true`를 사용합니다. 이 옵션은 release에 적용되지 않습니다. API 35 전체 계측은 동결한 main에서 한 번만 진행합니다.
+
+운영 전 실제 Play 테스트 구매, 환불 대조, 장시간 작업과 시각 오차, 전환 후 기기 자료 보존을 검증합니다. 아래 설치 파일과 개인 키·기기 음성 인식 설명은 이전 버전용입니다.
+
 ## APK 설치
 
 1. **[0.4.0 APK 다운로드](https://github.com/hebi10/subtitle-workbench/releases/download/v0.4.0/haebi-subtitles-0.4.0.apk)**를 누르거나 [GitHub Releases](https://github.com/hebi10/subtitle-workbench/releases/tag/v0.4.0)의 **Assets → haebi-subtitles-0.4.0.apk**를 선택합니다.

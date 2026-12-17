@@ -34,8 +34,9 @@ test('Korean Play listing and release notes stay within store text limits', asyn
     assert.ok(listing[field].length > 0 && [...listing[field]].length <= limit, `${field} exceeds ${limit} characters`);
   }
   assert.ok(listing.fullDescription.includes(policyUrl));
-  assert.match(listing.fullDescription, /OpenAI API 사용 요금.*별도로 청구/);
-  assert.match(listing.fullDescription, /모델 설치에는 인터넷/);
+  assert.match(listing.fullDescription, /30분.*10분.*500원/);
+  assert.match(listing.fullDescription, /1분 단위.*올림/);
+  assert.doesNotMatch(listing.fullDescription, /모델 설치|마이크 자막|개인 API 연결|테스트 서버 연결/);
   assert.ok([...(await read('docs/play-store/release-notes-ko.txt')).trim()].length <= 500);
 });
 
@@ -64,16 +65,22 @@ test('current Play declaration and public policy disclose ads and subscription d
   assert.match(policy, /대략적 위치 추정/);
   assert.match(policy, /성능 및 진단 정보/);
   assert.match(policy, /구독 구매 토큰과 Play Integrity 검증 토큰/);
-  assert.match(JSON.parse(listingText).fullDescription, /광고 제거 구독.*OpenAI API 사용 요금/s);
+  assert.match(JSON.parse(listingText).fullDescription, /광고 제거 구독.*AI 자막 이용 시간.*별개/s);
+  assert.match(decl, /Google 로그인.*구매/);
+  assert.match(policy, /계정 삭제 요청[\s\S]*mailto:asdlkj0104@gmail\.com/);
+  assert.match(policy, /결과[\s\S]*24시간/);
+  assert.match(policy, /30분.*예약/);
 });
 
 
 test('SW-FIX-10 listing distinguishes free import, uncertain request cost and Android-only functionality', async () => {
   const listing = JSON.parse(await read('docs/play-store/listing-ko.json'));
   const notes = await read('docs/play-store/release-notes-ko.txt');
-  assert.match(listing.fullDescription, /개인 API 키 없이 불러와 편집/);
-  assert.match(listing.fullDescription, /중단된 API 요청을 다시 전송하면 비용이 발생할 수 있습니다/);
-  assert.match(listing.fullDescription, /ChatGPT 구독과 API 사용료도 별개/);
+  assert.match(listing.fullDescription, /자막.*가져오기.*직접 편집.*무료/);
+  assert.match(listing.fullDescription, /같은 작업.*중복 차감하지 않습니다/);
+  assert.match(listing.fullDescription, /추가 번역.*별도/);
+  assert.match(listing.fullDescription, /개인 API 키.*필요하지 않습니다/);
   assert.doesNotMatch(listing.fullDescription, /IndexedDB|브라우저 자동 저장/);
-  assert.match(notes, /서버 처리 여부가 불확실한 요청/);
+  assert.match(notes, /예상 사용 시간/);
+  assert.match(notes, /기존 자막/);
 });
