@@ -1,5 +1,5 @@
 // Node 24. With no arguments, print the planned catalog without accessing Google Play.
-// Only an authorized catalog operator should run check or create-drafts.
+// Use the protected, manually dispatched workflow for any Play operation.
 import { pathToFileURL } from 'node:url';
 
 const packageName = 'com.haebi.subtitle';
@@ -87,15 +87,17 @@ async function inventory(send) {
   return products.map(item => ({ ...item, state: compare(item, rows.get(item.productId)) }));
 }
 
-export async function catalog(args, { token, request = fetch } = {}) {
+export async function catalog(args, { token, request = fetch, approved = false } = {}) {
   if (!args.length) return { mode: 'preview', products: structuredClone(products) };
   const [mode] = args;
-  requireValue(args.length === 1 && ['check', 'create-drafts'].includes(mode), 'USAGE: node catalog.mjs [check|create-drafts]');
+  requireValue(args.length === 1 && ['check', 'create-drafts', 'activate-all'].includes(mode), 'INVALID_OPERATION');
+  requireValue(mode !== 'activate-all' || approved === true, 'ACTIVATION_NOT_APPROVED');
   requireValue(typeof token === 'string' && token.length && !/\s/.test(token), 'AUTH_REQUIRED');
 
   async function send(path, body) {
     const item = !body && itemPaths.has(path);
-    const stage = item ? 'ITEM' : !body ? 'LIST' : path.startsWith('pricing:') ? 'REGIONS' : 'DRAFTS';
+    const stage = item ? 'ITEM' : !body ? 'LIST' : path.startsWith('pricing:') ? 'REGIONS'
+      : mode === 'activate-all' ? 'ACTIVATION' : 'DRAFTS';
     try {
       const response = await request(base + path, {
         method: body ? 'POST' : 'GET',
@@ -127,6 +129,21 @@ export async function catalog(args, { token, request = fetch } = {}) {
   const before = await inventory(send);
   if (mode === 'check') return { mode, products: before };
   requireValue(before.every(row => row.state !== 'CONFLICT'), 'CATALOG_CONFLICT');
+  if (mode === 'activate-all') {
+    // Never publish a partial set, change an existing price or reactivate a deactivated option.
+    requireValue(before.length === 16 && before.every(row => row.state === 'DRAFT'), 'EXPECTED_16_DRAFTS');
+    const requests = before.map(({ productId }) => ({
+      activatePurchaseOptionRequest: { packageName, productId, purchaseOptionId: 'buy' },
+    }));
+    const verified = await inventory(send);
+    requireValue(verified.every(row => row.state === 'DRAFT'), 'CATALOG_CHANGED');
+    const result = await send('oneTimeProducts/-/purchaseOptions:batchUpdateStates', { requests });
+    const after = await inventory(send);
+    requireValue(Array.isArray(result.oneTimeProducts) && result.oneTimeProducts.length === 16 &&
+      after.every((row, i) => row.state === 'ACTIVE' && result.oneTimeProducts[i]?.productId === row.productId),
+      'ACTIVATION_VERIFICATION_FAILED');
+    return { mode, products: after };
+  }
   const missing = before.filter(row => row.state === 'MISSING');
   if (!missing.length) return { mode, products: before };
 
@@ -153,7 +170,9 @@ export async function catalog(args, { token, request = fetch } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const result = await catalog(process.argv.slice(2), { token: process.env.PLAY_ACCESS_TOKEN });
+    const result = await catalog(process.argv.slice(2), {
+      token: process.env.PLAY_ACCESS_TOKEN, approved: process.env.APPROVE_KR_ACTIVATION === 'true',
+    });
     console.log(JSON.stringify(result, null, 2));
     if (result.products.some(p => p.state === 'CONFLICT')) process.exitCode = 1;
   } catch (error) {

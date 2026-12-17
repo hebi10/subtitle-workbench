@@ -1,4 +1,4 @@
-name: Check or create Subtitle Line Play product drafts
+name: Manage Subtitle Line Play time products
 on:
   workflow_dispatch:
     inputs:
@@ -7,15 +7,22 @@ on:
         required: true
         type: string
       operation:
-        description: Read the catalog or create missing KR drafts
+        description: Check catalog or signing, create missing KR drafts, or publish all 16 options
         type: choice
         required: true
         default: check
         options:
           - check
+          - check-signing
           - create-drafts
+          - activate-all
       approve_drafts:
         description: Authorize creation of missing drafts without activation
+        type: boolean
+        required: true
+        default: false
+      approve_kr_activation:
+        description: Confirm Google sign-in, Play reconciliation, OpenAI and license testers verified. Publish 16 KR options. Real payments possible.
         type: boolean
         required: true
         default: false
@@ -26,7 +33,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   catalog:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'hebi10/subtitle-workbench' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.main_sha == github.sha && (inputs.operation == 'check' || (inputs.operation == 'create-drafts' && inputs.approve_drafts == true))
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'hebi10/subtitle-workbench' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.main_sha == github.sha &&
+      ((inputs.operation == 'check' || inputs.operation == 'check-signing') && inputs.approve_drafts == false && inputs.approve_kr_activation == false ||
+      (inputs.operation == 'create-drafts' && inputs.approve_drafts == true && inputs.approve_kr_activation == false) ||
+      (inputs.operation == 'activate-all' && inputs.approve_kr_activation == true && inputs.approve_drafts == false))
     runs-on: ubuntu-latest
     timeout-minutes: 8
     environment: google-play
@@ -60,8 +72,23 @@ jobs:
           access_token_scopes: https://www.googleapis.com/auth/androidpublisher
           create_credentials_file: false
           export_environment_variables: false
+      - name: Check the installed-app certificate using the Play-signed release
+        if: inputs.operation == 'check-signing'
+        env:
+          PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: node scripts/play-catalog/signing.mjs > "$RUNNER_TEMP/signing.json"
+      - name: Retain only the two public certificate fingerprints
+        if: inputs.operation == 'check-signing'
+        uses: actions/upload-artifact@v4
+        with:
+          name: subtitle-signing-32
+          path: ${{ runner.temp }}/signing.json
+          retention-days: 1
+          if-no-files-found: error
       - name: Verify product state and KR prices
+        if: inputs.operation != 'check-signing'
         env:
           OPERATION: ${{ inputs.operation }}
+          APPROVE_KR_ACTIVATION: ${{ inputs.approve_kr_activation }}
           PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: node scripts/play-catalog/catalog.mjs "$OPERATION"

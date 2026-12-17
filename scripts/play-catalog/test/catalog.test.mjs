@@ -5,6 +5,7 @@ import { catalog } from '../catalog.mjs';
 const root = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.haebi.subtitle/';
 const prices = 'pricing:convertRegionPrices';
 const batch = 'oneTimeProducts:batchUpdate';
+const publish = 'oneTimeProducts/-/purchaseOptions:batchUpdateStates';
 const page = 'oneTimeProducts?pageSize=100';
 const next = page + '&pageToken=a%2Bb%26c';
 const noContent = () => new Response(null, { status: 204 });
@@ -33,6 +34,11 @@ function fixture() {
         return Response.json({ regionVersion: { version: play.version } });
       }
       assert.equal(method, 'POST');
+      if (path === publish) {
+        for (const p of play.products) p.purchaseOptions[0].state = 'ACTIVE';
+        play.afterWrite?.();
+        return Response.json({ oneTimeProducts: play.products });
+      }
       assert.equal(path, batch);
       const rows = data.requests.map(r => structuredClone(r.oneTimeProduct));
       for (const p of rows) p.purchaseOptions[0].state = 'DRAFT';
@@ -54,7 +60,7 @@ test('local preview matches the ledger, no implicit auth or activation', async (
     assert.equal(won, 1500 + i * 500);
   });
   for (const args of [['activate'], ['create-drafts', 'extra'], ['check', 'create-drafts']]) {
-    await assert.rejects(catalog(args, play), /USAGE/);
+    await assert.rejects(catalog(args, play), /INVALID_OPERATION/);
   }
   assert.equal(play.calls.length, 0);
 });
@@ -220,6 +226,46 @@ test('204 on a subsequent page or a POST never triggers fallback or retry', asyn
     assert.equal(play.calls.at(-1).path, path);
     assert.equal(play.calls.filter(c => c.path === batch).length, path === batch ? 1 : 0);
   }
+});
+
+test('activation requires independent approval and exactly sixteen matching draft options', async () => {
+  const play = fixture();
+  const activate = () => catalog(['activate-all'], play);
+  await assert.rejects(activate(), /ACTIVATION_NOT_APPROVED/);
+  assert.equal(play.calls.length, 0);
+  play.approved = true;
+  await assert.rejects(activate(), /EXPECTED_16_DRAFTS/);
+  await catalog(['create-drafts'], play);
+  play.calls.length = 0;
+  const option = play.products[0].purchaseOptions[0];
+  for (const state of ['ACTIVE', 'INACTIVE', 'INACTIVE_PUBLISHED']) {
+    option.state = state;
+    await assert.rejects(activate(), /EXPECTED_16_DRAFTS/);
+  }
+  option.state = 'DRAFT';
+  const price = option.regionalPricingAndAvailabilityConfigs[0].price;
+  price.units = '2000';
+  await assert.rejects(activate(), /CATALOG_CONFLICT/);
+  price.units = '1500';
+  assert.equal(play.calls.filter(c => c.method === 'POST').length, 0);
+  assert.ok((await activate()).products.every(row => row.state === 'ACTIVE'));
+  await assert.rejects(activate(), /EXPECTED_16_DRAFTS/);
+  const writes = play.calls.filter(c => c.method === 'POST');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].path, publish);
+  assert.deepEqual(writes[0].data.requests, play.products.map(p => ({
+    activatePurchaseOptionRequest: { packageName: 'com.haebi.subtitle', productId: p.productId,
+      purchaseOptionId: 'buy' },
+  })));
+});
+
+test('do not retry activation after an ambiguous response or an incomplete readback', async () => {
+  const play = fixture();
+  await catalog(['create-drafts'], play);
+  play.approved = true;
+  play.afterWrite = () => { play.products[0].purchaseOptions[0].state = 'DRAFT'; };
+  await assert.rejects(catalog(['activate-all'], play), /ACTIVATION_VERIFICATION_FAILED/);
+  assert.equal(play.calls.filter(c => c.path === publish).length, 1);
 });
 
 test('missing credentials, broken responses and authorization failures expose no server details', async () => {
