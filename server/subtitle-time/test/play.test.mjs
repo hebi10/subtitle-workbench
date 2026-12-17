@@ -67,6 +67,27 @@ test('Google adapter only addresses the package-specific product API and fixed l
   assert.equal(new URL(requests[2].url).searchParams.get('token'), 'page');
 });
 
+test('private reconciliation diagnostics distinguish IAM, Play and empty responses without upstream data', async () => {
+  const denied = url => ({ request: async () => {
+    throw Object.assign(new Error('private message'), {
+      response: { status: 403, config: { url }, data: { error: { errors: [{ reason: 'permissionDenied' }] } } },
+    });
+  } });
+  for (const [client, source, status] of [
+    [denied('https://iamcredentials.googleapis.com/v1/secret'), 'identity', 403],
+    [denied('https://androidpublisher.googleapis.com/app/secret'), 'publisher', 403],
+    [{ request: async () => ({ status: 200, data: '' }) }, 'empty', 200],
+  ]) {
+    await assert.rejects(googlePlay(client).voided(1000, 2000), error => {
+      assert.equal(error.code, 'UNAVAILABLE');
+      assert.equal(error.diagnostic.source, source);
+      assert.equal(error.diagnostic.status, status);
+      assert.doesNotMatch(JSON.stringify(error), /secret|private|https:/);
+      return true;
+    });
+  }
+});
+
 test('only a verified single, matching, paid, unconsumed purchase grants new credit', async t => {
   const { billing, ledger, play } = fixture(t);
   for (const [mutate, code] of [

@@ -110,7 +110,8 @@ export const subtitleMaintenance = onRequest({ ...options, invoker: 'private', m
       stage = 'play';
       await billing.reconcile();
       return res.sendStatus(204);
-    } catch {
-      return res.status(503).json({ error: 'MAINTENANCE_UNAVAILABLE', stage });
+    } catch (error) {
+      return res.status(503).json({ error: 'MAINTENANCE_UNAVAILABLE', stage,
+        diagnostic: stage === 'play' ? error?.diagnostic : undefined });
     }
   });

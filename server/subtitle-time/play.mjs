@@ -22,16 +22,35 @@ export function googleAccount(client, audience) {
   };
 }
 
+// Only the IAM-protected maintenance endpoint exposes these bounded diagnostics.
+function playFailure(source, status, reason) {
+  const error = new TimeError('UNAVAILABLE', 503);
+  const safe = ['permissionDenied', 'forbidden', 'accessNotConfigured', 'SERVICE_DISABLED',
+    'PERMISSION_DENIED', 'insufficientPermissions', 'authError', 'invalid', 'badRequest', 'INVALID_ARGUMENT'];
+  error.diagnostic = {
+    source, status: Number.isInteger(status) && status >= 100 && status < 600 ? status : 0,
+    reason: safe.includes(reason) ? reason : 'unknown',
+  };
+  return error;
+}
+
 export function googlePlay(auth) {
   async function request(path, method = 'GET') {
+    let response;
     try {
-      const { data } = await auth.request({
+      response = await auth.request({
         url: PURCHASES + path, method, timeout: 8000, retry: false, maxRedirects: 0,
       });
-      return data;
-    } catch {
-      throw new TimeError('UNAVAILABLE', 503);
+    } catch (error) {
+      const upstream = error?.response ?? error?.cause?.response;
+      const url = String(upstream?.config?.url ?? error?.config?.url ?? '');
+      const source = url.startsWith('https://iamcredentials.googleapis.com/') ? 'identity'
+        : url.startsWith('https://androidpublisher.googleapis.com/') ? 'publisher' : 'transport';
+      const detail = upstream?.data?.error;
+      throw playFailure(source, upstream?.status, detail?.errors?.[0]?.reason ?? detail?.status);
     }
+    if (method === 'GET' && !response?.data) throw playFailure('empty', response?.status);
+    return response.data;
   }
   return {
     read: token => request('productsv2/tokens/' + encodeURIComponent(token)),

@@ -16,6 +16,8 @@
 - Firebase에서 Google 로그인을 켜고 Android 패키지와 **Play 앱 서명 키**의 SHA-1 및 SHA-256을 등록합니다. 앱은 Credential Manager가 발급한 Google ID 토큰을 전송합니다. 서버는 같은 웹 OAuth 대상과 Google 서명을 검증합니다. 계정과 결제 연결에는 기존 Google 식별자의 해시를 유지합니다.
 - 2세대 함수는 `server/`의 Node.js 22 잠금 파일과 `.gcloudignore` 허용 목록으로 원격 빌드합니다. 공개 `subtitleTime`은 인증된 `POST /v1/time/*`만 허용합니다. Android의 `SW_TIME_ORIGIN`에는 해당 함수의 run.app HTTPS 원점만 설정합니다.
 - IAM 전용 `subtitleMaintenance`에서 `GET /ready`로 디코더, 원장, 환불 대조, API 키 준비 상태만 확인합니다. 키 준비 상태는 OpenAI의 과금 승인이나 모델 사용 가능 여부를 보장하지 않습니다. Cloud Scheduler는 OIDC 인증으로 5분마다 `POST /`를 호출합니다. 함수에 공개 호출 권한을 부여하지 않습니다.
+- 환불 대조 실패 시 관리 함수의 `diagnostic.source`와 HTTP 상태로 실패한 단계를 구분합니다. `identity`는 Google Cloud 서비스 계정 인증, `publisher`는 Google Play API입니다. Play가 `401 permissionDenied`를 반환하면 해당 앱의 [재무 데이터 조회 및 주문 관리 권한](https://developers.google.com/android-publisher/getting_started?hl=ko)을 확인합니다. 대조가 성공하기 전에는 원장 시각을 임의로 갱신하지 않습니다.
+- Google 로그인은 Play에서 배포한 앱의 서명 인증서를 사용합니다. 보호된 `check-signing` 작업으로 Play의 공개 SHA-256과 서명 검증 결과가 일치하는지 먼저 확인합니다. Android OAuth 설정과 Firebase 앱의 지문을 대조한 뒤 기기에서 로그인합니다. [라이선스 테스트 계정](https://support.google.com/googleplay/android-developer/answer/6062777?hl=ko)의 테스트 카드가 표시될 때만 구매 흐름을 확인합니다.
 - `SUBTITLE_TIME_PROJECT`는 자막라인 전용 프로젝트로 고정하고 `SUBTITLE_TIME_ALLOW_TEST=true`로 테스트 카드만 허용합니다. 원장 키는 Secret Manager의 지정 버전을 바인딩합니다. OpenAI 키는 전용 보관함에서 서버만 읽고 최대 60초 캐시합니다. Play 검증 전용 서비스 계정에는 자막라인 주문 조회·관리 권한만 부여합니다.
 - 원장 키가 다르거나 대조가 만료된 경우 새 유료 작업을 차단합니다. 결과는 작업별 키로 암호화해 조각으로 보관합니다. 만료·취소 시 키를 무효화하고 주기적으로 잔여 조각을 정리합니다. 개인의 원본 오디오는 Firestore에 저장하지 않습니다.
 - 공개 샘플을 이용한 유료 검증은 별도 절차입니다. `node speech-check.mjs --live <검증용 WAV 경로>`는 지정된 Vosk 예제의 해시를 확인한 후 전사와 번역을 한 번씩 요청합니다. 숫자 순서와 사용량으로 원가를 추정하며 일반 문장·싱크 품질은 별도로 확인합니다.
