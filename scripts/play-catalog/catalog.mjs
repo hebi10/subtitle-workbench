@@ -8,6 +8,8 @@ const products = Array.from({ length: 16 }, (_, index) => {
   const minutes = 30 + index * 10;
   return { productId: 'subtitle_minutes_' + String(minutes).padStart(3, '0'), minutes, won: minutes * 50 };
 });
+const firstPage = 'oneTimeProducts?pageSize=100';
+const itemPaths = new Map(products.map(({ productId }) => ['oneTimeProducts/' + productId, productId]));
 
 class CatalogError extends Error {}
 
@@ -61,9 +63,17 @@ async function inventory(send) {
   do {
     requireValue(!seen.has(cursor), 'REPEATED_PAGE_TOKEN');
     seen.add(cursor);
-    const query = new URLSearchParams({ pageSize: '100' });
-    if (cursor) query.set('pageToken', cursor);
-    const page = await send('oneTimeProducts?' + query);
+    const page = await send(cursor ? firstPage + '&' + new URLSearchParams({ pageToken: cursor }) : firstPage);
+    // A first-page 204 alone is never proof that all planned products are missing.
+    if (page === null) {
+      for (const [path, productId] of itemPaths) {
+        const row = await send(path);
+        if (row === null) continue;
+        requireValue(row.packageName === packageName && row.productId === productId, 'ITEM_ID_MISMATCH');
+        rows.set(productId, row);
+      }
+      break;
+    }
     requireValue(Object.keys(page).every(k => k === 'oneTimeProducts' || k === 'nextPageToken'));
     const { oneTimeProducts = [], nextPageToken = '' } = page;
     requireValue(Array.isArray(oneTimeProducts) && typeof nextPageToken === 'string');
@@ -84,7 +94,8 @@ export async function catalog(args, { token, request = fetch } = {}) {
   requireValue(typeof token === 'string' && token.length && !/\s/.test(token), 'AUTH_REQUIRED');
 
   async function send(path, body) {
-    const stage = !body ? 'LIST' : path.startsWith('pricing:') ? 'REGIONS' : 'DRAFTS';
+    const item = !body && itemPaths.has(path);
+    const stage = item ? 'ITEM' : !body ? 'LIST' : path.startsWith('pricing:') ? 'REGIONS' : 'DRAFTS';
     try {
       const response = await request(base + path, {
         method: body ? 'POST' : 'GET',
@@ -92,9 +103,12 @@ export async function catalog(args, { token, request = fetch } = {}) {
           ...(body ? { 'Content-Type': 'application/json' } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'error', signal: AbortSignal.timeout(30_000),
       });
+      if (!body && path === firstPage && response.status === 204) return null;
+      if (item && response.status === 404) return null;
       requireValue(response.ok, stage + '_PLAY_HTTP_' + Number(response.status));
       const raw = await response.text();
       requireValue(raw.trim().length, stage + '_EMPTY_HTTP_' + Number(response.status));
+      requireValue(!item || response.status === 200, 'ITEM_PLAY_HTTP_' + Number(response.status));
       let data;
       try { data = JSON.parse(raw); }
       catch { throw new CatalogError(stage + '_NON_JSON_HTTP_' + Number(response.status)); }
