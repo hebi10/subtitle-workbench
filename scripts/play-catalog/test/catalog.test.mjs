@@ -7,6 +7,7 @@ const prices = 'pricing:convertRegionPrices';
 const batch = 'oneTimeProducts:batchUpdate';
 const page = 'oneTimeProducts?pageSize=100';
 const next = page + '&pageToken=a%2Bb%26c';
+const noContent = () => new Response(null, { status: 204 });
 
 function fixture() {
   const play = {
@@ -19,6 +20,12 @@ function fixture() {
       const data = body && JSON.parse(body);
       const path = url.slice(root.length);
       play.calls.push({ method, path, data });
+      if (play.noList && method === 'GET') {
+        if (path === page) return noContent();
+        assert.match(path, /^oneTimeProducts\/subtitle_minutes_\d{3}$/);
+        const row = play.products.find(p => path === 'oneTimeProducts/' + p.productId);
+        return row ? Response.json(row) : new Response(null, { status: 404 });
+      }
       if (method === 'GET' && path === page) return Response.json({ nextPageToken: 'a+b&c' });
       if (method === 'GET' && path === next) return Response.json({ oneTimeProducts: play.products });
       if (method === 'POST' && path === prices) {
@@ -130,7 +137,7 @@ test('rejects repeated page tokens and never assumes a failed or incomplete writ
 test('distinguish failed inventory from an empty JSON catalog, without exposing details or writing', async () => {
   for (const [response, code] of [
     [() => new Response(''), 'LIST_EMPTY_HTTP_200'],
-    [() => new Response(null, { status: 204 }), 'LIST_EMPTY_HTTP_204'],
+    [() => new Response(null, { status: 404 }), 'LIST_PLAY_HTTP_404'],
     [() => new Response('private'), 'LIST_NON_JSON_HTTP_200'],
     [() => { throw new Error('private', { cause: { code: 'ECONNRESET' } }); }, 'LIST_ECONNRESET'],
     [() => { throw new Error('private', { cause: { code: 'private' } }); }, 'LIST_PLAY_REQUEST_FAILED'],
@@ -139,6 +146,79 @@ test('distinguish failed inventory from an empty JSON catalog, without exposing 
     const request = async () => { calls++; return response(); };
     await assert.rejects(catalog(['create-drafts'], { token: 'fixture', request }), { message: code });
     assert.equal(calls, 1);
+  }
+});
+
+test('first-page 204 requires a GET for every known product, only item 404 means missing', async () => {
+  const play = fixture();
+  play.noList = true;
+  const result = await catalog(['check'], play);
+  const ids = ['030', '040', '050', '060', '070', '080', '090', '100',
+    '110', '120', '130', '140', '150', '160', '170', '180'];
+  assert.deepEqual(play.calls.map(c => c.path), [page, ...ids.map(id => 'oneTimeProducts/subtitle_minutes_' + id)]);
+  assert.ok(play.calls.every(c => c.method === 'GET'));
+  assert.equal(result.products.length, 16);
+  assert.ok(result.products.every(p => p.state === 'MISSING'));
+});
+
+test('item reads preserve existing options, block conflicts and changes, and verify each new draft', async () => {
+  const play = fixture();
+  play.noList = true;
+  await catalog(['create-drafts'], play);
+  const last = play.products.pop();
+  const existing = play.products[0].purchaseOptions[0];
+  existing.state = 'ACTIVE';
+  existing.buyOption.multiQuantityEnabled = true;
+  play.calls.length = 0;
+  await assert.rejects(catalog(['create-drafts'], play), /CATALOG_CONFLICT/);
+  existing.buyOption.multiQuantityEnabled = false;
+  play.beforeWrite = () => play.products.push(last);
+  await assert.rejects(catalog(['create-drafts'], play), /CATALOG_CHANGED/);
+  assert.ok(play.calls.every(c => c.path !== batch));
+  play.beforeWrite = undefined;
+  play.products.pop();
+  const result = await catalog(['create-drafts'], play);
+  assert.deepEqual(play.calls.find(c => c.path === batch).data.requests.map(r => r.oneTimeProduct.productId),
+    ['subtitle_minutes_180']);
+  assert.equal(result.products[0].state, 'ACTIVE');
+  assert.equal(result.products.at(-1).state, 'DRAFT');
+  assert.equal(play.calls.at(-1).path, 'oneTimeProducts/subtitle_minutes_180');
+});
+
+test('failed item reads, unexpected identities and duplicate rows never authorize a write', async () => {
+  const first = { packageName: 'com.haebi.subtitle', productId: 'subtitle_minutes_030' };
+  for (const [reply, code] of [
+    [() => new Response('private', { status: 401 }), 'ITEM_PLAY_HTTP_401'],
+    [() => new Response('private', { status: 403 }), 'ITEM_PLAY_HTTP_403'],
+    [() => new Response(null, { status: 500 }), 'ITEM_PLAY_HTTP_500'],
+    [noContent, 'ITEM_EMPTY_HTTP_204'],
+    [() => new Response(''), 'ITEM_EMPTY_HTTP_200'],
+    [() => Response.json({ ...first, packageName: 'other' }), 'ITEM_ID_MISMATCH'],
+    [() => Response.json(first), 'ITEM_ID_MISMATCH'],
+  ]) {
+    const calls = [];
+    const request = async (url, { method }) => {
+      calls.push(method);
+      return url === root + page ? noContent() : reply();
+    };
+    await assert.rejects(catalog(['create-drafts'], { token: 'fixture', request }), { message: code });
+    assert.ok(calls.every(method => method === 'GET'));
+  }
+});
+
+test('204 on a subsequent page or a POST never triggers fallback or retry', async () => {
+  for (const [path, code] of [
+    [next, 'LIST_EMPTY_HTTP_204'], [prices, 'REGIONS_EMPTY_HTTP_204'], [batch, 'DRAFTS_EMPTY_HTTP_204'],
+  ]) {
+    const play = fixture();
+    const request = play.request;
+    play.request = async (url, options) => {
+      const response = await request(url, options);
+      return url === root + path ? noContent() : response;
+    };
+    await assert.rejects(catalog(['create-drafts'], play), { message: code });
+    assert.equal(play.calls.at(-1).path, path);
+    assert.equal(play.calls.filter(c => c.path === batch).length, path === batch ? 1 : 0);
   }
 });
 
