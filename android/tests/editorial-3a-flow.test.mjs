@@ -113,6 +113,7 @@ test('3-A jobs provide accurate counts, progress and status-dependent primary ac
       (node) => node.classList.contains('primary')), true);
     assert.equal(await complete.getByRole('button', { name: '자막 편집', exact: true }).evaluate(
       (node) => node.classList.contains('primary')), true);
+    await complete.locator('.job-more > summary').click();
     await complete.getByRole('button', { name: '기록 삭제', exact: true }).click();
     assert.match(await complete.locator('.delete-warning').innerText(), /원본 영상은 삭제하지 않습니다/);
     assert.equal(await complete.getByRole('button', { name: '삭제 확인', exact: true }).evaluate(

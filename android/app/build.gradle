@@ -16,8 +16,17 @@ if (!(billingCloudProject ==~ /[0-9]{1,18}/) || ((billingCloudProject.toLong() >
     throw new GradleException('Set both billing verifier origin and Play Integrity Cloud project number')
 }
 
+def timeOrigin = providers.gradleProperty('SW_TIME_ORIGIN').getOrElse('')
+def timeClient = providers.gradleProperty('SW_TIME_CLIENT_ID').getOrElse('')
+if ((timeOrigin || timeClient) && (!(timeOrigin ==~ /https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}/) ||
+        !(timeClient ==~ /[0-9]+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com/))) {
+    throw new GradleException('Configure both the fixed HTTPS time server origin and public Google web client ID')
+}
+def timeCodes = new groovy.json.JsonSlurper().parse(file('../../server/subtitle-time/languages.json'))
+if (!timeCodes.every { it ==~ /[a-z]{2,3}|zh-(CN|TW|HK|Hans|Hant)/ }) throw new GradleException('Invalid language catalog')
+
 android {
-    buildFeatures { resValues true }
+    buildFeatures { resValues true; buildConfig true }
     namespace 'com.haebi.subtitle'
     compileSdk 36
     defaultConfig {
@@ -26,6 +35,10 @@ android {
         resValue 'string', 'subtitle_banner_ad_unit_id', admobBannerId
         resValue 'string', 'subtitle_billing_verifier_url', billingVerifierUrl
         resValue 'string', 'subtitle_billing_cloud_project', billingCloudProject
+        resValue 'string', 'subtitle_time_origin', timeOrigin
+        resValue 'string', 'subtitle_time_client_id', timeClient
+        buildConfigField 'String', 'TIME_LANGUAGES', '"' + timeCodes.join(' ') + '"'
+        buildConfigField 'boolean', 'LEGACY_REGRESSION', 'false'
         minSdk 26
         targetSdk 36
         versionCode releaseVersionCode.toInteger()
@@ -51,6 +64,10 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // The pre-migration device suites still exercise the previous app's file formats and engines.
+            buildConfigField 'boolean', 'LEGACY_REGRESSION', (providers.gradleProperty('SW_LEGACY_REGRESSION').getOrElse('false') == 'true').toString()
+        }
         release {
             signingConfig signingConfigs.release
             minifyEnabled true
@@ -62,8 +79,12 @@ android {
     testOptions { unitTests.returnDefaultValues = true }
 }
 
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    variant.packaging.jniLibs.excludes.addAll("**/libvosk.so", "**/libjnidispatch.so")
+}
+
 tasks.register('syncWebAssets', Sync) {
-    from('../web') { include 'index.html', 'app.js', 'styles.css', 'editorial-mark-white.png', 'google-translate-attribution.png', 'play-update-policy.js'; into 'web' }
+    from('../web') { include 'index.html', 'app.js', 'styles.css', 'editorial-mark-white.png', 'google-translate-attribution.png', 'play-update-policy.js', 'time-account.js', 'time-languages.js'; into 'web' }
     from('../../src') {
         include 'core.js', 'subtitle-editor.js', 'subtitle-player.js', 'edit-history.js'
         into 'shared'
@@ -73,6 +94,9 @@ tasks.register('syncWebAssets', Sync) {
 tasks.named('preBuild').configure { dependsOn 'syncWebAssets' }
 
 dependencies {
+    implementation 'androidx.credentials:credentials:1.3.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.3.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
     implementation 'com.google.android.play:app-update:2.1.0'
     implementation 'com.android.billingclient:billing:9.1.0'
     implementation 'com.google.android.play:integrity:1.6.0'
@@ -95,6 +119,9 @@ dependencies {
 
 tasks.register('verifyReleaseUploadCertificate') {
     doLast {
+        if (!timeOrigin || !timeClient) {
+            throw new GradleException('A release needs the time service HTTPS origin and public Google web client ID')
+        }
         def required = ['ANDROID_KEYSTORE_PATH', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD', 'ANDROID_UPLOAD_CERT_SHA256']
         if (required.any { !System.getenv(it)?.trim() }) {
             throw new GradleException('Release signing requires the original upload key and ANDROID_UPLOAD_CERT_SHA256')

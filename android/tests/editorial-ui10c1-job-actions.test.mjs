@@ -91,7 +91,10 @@ test('UI-10-C1 state changes, credentials, pagination, deletion confirmation and
     await expectPrimary(page, 'complete-1', '자막 편집');
     const completed = page.locator('#jobList .job[data-job-id="complete-1"]');
     assert.equal(await completed.getByRole('button', { name: 'SRT 저장' }).count(), 1);
+    assert.equal(await completed.getByRole('button', { name: '기록 삭제' }).count(), 0);
+    await completed.locator('.job-more > summary').click();
     assert.equal(await completed.getByRole('button', { name: '기록 삭제' }).count(), 1);
+    await completed.locator('.job-more > summary').click();
 
     await page.evaluate(() => {
       const template = window.mockNative.jobs.find(job => job.id === 'partial-1');
@@ -123,6 +126,7 @@ test('UI-10-C1 state changes, credentials, pagination, deletion confirmation and
     await page.locator('#nextJobs').click();
     await expectPrimary(page, 'complete-1', '자막 편집');
     const complete = page.locator('#jobList .job[data-job-id="complete-1"]');
+    await complete.locator('.job-more > summary').click();
     await complete.getByRole('button', { name: '기록 삭제' }).click();
     assert.match(await complete.locator('.delete-warning').textContent(), /원본 영상은 삭제하지 않습니다/);
     await complete.getByRole('button', { name: '취소', exact: true }).click();

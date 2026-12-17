@@ -8,7 +8,7 @@
   <title>자막라인 | 자막 생성·편집</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
+<body class="awaiting-status">
   <header class="app-header">
     <div class="brand-symbol" aria-hidden="true"><img class="brand-mark" src="editorial-mark-white.png" width="32" height="32" alt="" /></div>
     <div class="brand-copy">
@@ -16,6 +16,7 @@
       <h1>자막라인</h1>
       <p class="brand-tagline">음성 인식 · 번역 · 자막 편집</p>
     </div>
+    <button id="timeEntry" type="button" aria-haspopup="dialog" hidden><span id="timeEntryBalance"></span><span class="time-entry-action">충전</span></button>
   </header>
   <main>
     <section id="playUpdateInstall" class="play-update-install" aria-labelledby="playUpdateInstallTitle" hidden>
@@ -35,10 +36,17 @@
           <button id="pickSourceFile" type="button">파일에서 찾기</button>
           <button id="importSubtitles" type="button">기존 자막 불러오기</button>
         </div>
+        <p id="timeVideoHint" class="hint" hidden>AI 자막 생성과 번역에는 이용 시간이 필요합니다. 기존 자막은 무료로 불러오고 편집하거나 저장할 수 있습니다.</p>
         <section id="fileDraft" class="file-draft" aria-labelledby="fileDraftHeading" hidden>
           <div class="file-draft-header">
             <h3 id="fileDraftHeading" tabindex="-1"></h3>
             <p id="fileDraftDuration" class="hint"></p>
+          </div>
+          <div id="timeDraft" class="time-fields" hidden>
+            <button id="timeSource" type="button" class="language-picker" aria-haspopup="dialog">원본 언어<span></span></button>
+            <label class="time-switch"><input type="checkbox" id="timeTranslateDraft" />한 언어로 함께 번역</label>
+            <button id="timeTarget" type="button" class="language-picker" aria-haspopup="dialog">번역 언어<span></span></button>
+            <p id="timeEstimate" class="time-estimate" role="status"></p>
           </div>
           <fieldset id="draftTranscription" class="draft-choice">
             <legend>음성 인식</legend>
@@ -107,29 +115,26 @@
     </section>
 
     <section id="jobsView" aria-labelledby="jobsHeading">
-      <div class="section-heading"><div><p class="page-kicker">02 / HISTORY</p><h2 id="jobsHeading">작업 관리</h2></div><div class="jobs-heading-actions"><button id="startNewJob" type="button" class="primary"><span class="es-icon es-icon--add" aria-hidden="true"></span>새 작업</button><button id="refreshJobs" type="button"><span class="es-icon es-icon--refresh" aria-hidden="true"></span>새로고침</button></div></div>
-      <p class="page-description">진행 중인 작업과 저장된 자막을 관리합니다.</p>
+      <div class="section-heading">
+        <h2 id="jobsHeading">작업 관리</h2>
+        <div class="jobs-heading-actions">
+          <button id="startNewJob" type="button" class="primary"><span class="es-icon es-icon--add" aria-hidden="true"></span>새 작업</button>
+          <button id="refreshJobs" type="button" aria-label="새로고침"><span class="es-icon es-icon--refresh" aria-hidden="true"></span></button>
+        </div>
+      </div>
       <p id="jobsSummary" class="jobs-overview" role="status" aria-live="polite">작업 상태를 확인하는 중입니다.</p>
       <div id="jobsQuickFilters" class="jobs-quick-filters" role="group" aria-label="작업 상태 바로 선택">
-        <button type="button" data-job-filter="all" aria-pressed="true">전체</button>
-        <button type="button" data-job-filter="active" aria-pressed="false">진행·대기</button>
-        <button type="button" data-job-filter="completed" aria-pressed="false">완료</button>
-        <button type="button" data-job-filter="error" aria-pressed="false">오류</button>
+        <button type="button" data-job-filter="all" aria-pressed="true">전체 <span class="filter-count"></span></button>
+        <button type="button" data-job-filter="active" aria-pressed="false">진행 <span class="filter-count"></span></button>
+        <button type="button" data-job-filter="completed" aria-pressed="false">완료 <span class="filter-count"></span></button>
+        <button type="button" data-job-filter="error" aria-pressed="false">오류 <span class="filter-count"></span></button>
+        <button type="button" data-job-filter="ready" aria-pressed="false" hidden>준비 <span class="filter-count"></span></button>
+        <button type="button" data-job-filter="paused" aria-pressed="false" hidden>일시정지 <span class="filter-count"></span></button>
       </div>
       <details id="jobsBrowse" class="jobs-browse">
-        <summary>파일명 검색 · 상태 필터 · 정렬</summary>
+        <summary>파일명 검색 · 정렬</summary>
         <div class="jobs-browse-fields">
           <label for="jobsSearch">파일명 검색<input id="jobsSearch" type="search" placeholder="파일명 입력" autocomplete="off" /></label>
-          <label for="jobsStatusFilter">상태
-            <select id="jobsStatusFilter">
-              <option value="all">전체</option>
-              <option value="active">진행·대기</option>
-              <option value="ready">준비</option>
-              <option value="paused">일시정지</option>
-              <option value="error">오류</option>
-              <option value="completed">완료</option>
-            </select>
-          </label>
           <label for="jobsSort">정렬
             <select id="jobsSort">
               <option value="priority">상태 우선 (기존)</option>
@@ -141,12 +146,11 @@
       </details>
       <p id="jobsMatchCount" class="jobs-match-count" role="status" aria-live="polite" hidden></p>
       <div id="jobList" class="job-list" aria-label="작업 목록"><p class="empty">작업 목록을 불러오는 중입니다.</p></div>
-      <nav class="pagination jobs-pagination" aria-label="작업 페이지"><button id="prevJobs" type="button">이전</button><span id="jobsPageInfo"></span><button id="nextJobs" type="button">다음</button></nav>
+      <nav hidden class="pagination jobs-pagination" aria-label="작업 페이지"><button id="prevJobs" type="button">이전</button><span id="jobsPageInfo"></span><button id="nextJobs" type="button">다음</button></nav>
     </section>
 
     <section id="resultsView" aria-labelledby="resultsHeading" hidden>
-      <div class="section-heading"><div><p class="page-kicker">03 / RESULTS</p><h2 id="resultsHeading">결과 확인</h2></div></div>
-      <p class="page-description">자막을 확인한 다음 편집하거나 원하는 형식으로 저장합니다.</p>
+      <div class="section-heading"><h2 id="resultsHeading">결과 확인</h2></div>
       <div class="result-selection">
         <label id="resultJobLabel" class="job-selector">작업 선택<select id="resultJobSelector"></select></label>
         <details id="resultBrowse" class="result-browse" hidden>
@@ -168,10 +172,6 @@
           <button id="editResult" type="button"><span class="es-icon es-icon--edit" aria-hidden="true"></span><span data-result-edit-label>자막 편집</span></button>
           <button id="resultPreview" type="button" aria-describedby="resultMediaStatus"><span class="es-icon es-icon--play" aria-hidden="true"></span>영상 미리보기</button>
         </div>
-        <details id="resultCueDetails" class="result-cue-details" hidden>
-          <summary>자막 내용 미리보기</summary>
-          <div id="resultCuePreview" class="result-cue-preview"></div>
-        </details>
         <section id="exportSection" class="export-section" aria-labelledby="exportHeading" tabindex="-1">
           <h3 id="exportHeading">자막 파일 저장</h3>
           <p id="exportNote" class="hint">번역이 없는 자막은 원문으로 내보냅니다.</p>
@@ -183,6 +183,18 @@
           <p id="resultExportStatus" class="result-export-status" role="status" aria-live="polite" aria-atomic="true" data-state="idle" hidden></p>
           <details><summary>파일 형식 안내</summary><p class="hint">SRT는 일반 영상 플레이어, VTT는 웹 영상에 사용합니다. JSON은 원문·번역·시간 정보를 보관하고 다시 편집할 때 사용합니다.</p></details>
         </section>
+        <details id="resultCueDetails" class="result-cue-details" hidden>
+          <summary>자막 일부 보기</summary>
+          <div id="resultCuePreview" class="result-cue-preview"></div>
+        </details>
+        <details id="timeResult" class="result-cue-details" hidden>
+          <summary>AI로 자막 번역</summary>
+          <div class="time-fields">
+            <p class="hint">마지막 자막이 끝나는 시각까지 1분 단위로 올려 계산합니다. 번역은 새 작업에 저장됩니다.</p>
+            <button id="timeResultTarget" type="button" class="language-picker" aria-haspopup="dialog">번역 언어<span></span></button>
+            <button id="timeResultStart" type="button" aria-haspopup="dialog"></button>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -220,8 +232,64 @@
     </section>
 
     <section id="settingsView" aria-labelledby="settingsHeading" hidden>
-      <div class="section-heading"><div><p class="page-kicker">04 / PREFERENCES</p><h2 id="settingsHeading">설정</h2></div></div>
-      <p class="page-description">연결·기본값·데이터 관리</p>
+      <div class="section-heading"><h2 id="settingsHeading">설정</h2></div>
+      <section id="timeAccount" class="time-panel" aria-labelledby="timeAccountTitle" hidden>
+        <h3 id="timeAccountTitle">남은 이용 시간</h3>
+        <div class="time-balance-row">
+          <strong id="timeBalance"></strong>
+          <button id="timeTopUp" class="primary" type="button" aria-haspopup="dialog">충전하기</button>
+        </div>
+        <p id="timeHeld" class="hint"></p>
+        <p id="timeOffset" class="hint"></p>
+        <p id="timeAccountMessage" class="hint" role="status"></p>
+        <div class="time-actions">
+          <button id="timeLogin" type="button">로그인</button>
+          <button id="timeRefresh" type="button">잔액 새로고침</button>
+        </div>
+        <details id="timeHistory">
+          <summary>충전 · 사용 내역</summary>
+          <ol id="timeHistoryRows"></ol>
+          <p id="timeHistoryEmpty" class="hint"></p>
+        </details>
+      </section>
+      <details id="timeDefaults" class="settings-group" hidden>
+        <summary><span class="es-icon es-icon--edit settings-row-icon" aria-hidden="true"></span><span class="settings-row-title">다음 작업 기본값</span><span id="timeDefaultSummary"></span></summary>
+        <div class="time-fields">
+          <button id="timeDefaultSource" type="button" class="language-picker" aria-haspopup="dialog">원본 언어<span></span></button>
+          <label class="time-switch"><input id="timeDefaultTranslate" type="checkbox" />한 언어로 함께 번역</label>
+          <button id="timeDefaultTarget" type="button" class="language-picker" aria-haspopup="dialog">번역 언어<span></span></button>
+          <p class="hint">새로 선택하는 영상에만 적용됩니다.</p>
+          <button id="timeDefaultSave" type="button">기본값 저장</button>
+          <p id="timeDefaultStatus" class="hint" role="status"></p>
+        </div>
+      </details>
+      <details id="timeInfo" class="settings-group" hidden>
+        <summary><span class="es-icon es-icon--results settings-row-icon" aria-hidden="true"></span><span class="settings-row-title">이용 요금 · 데이터 처리</span></summary>
+        <div class="time-fields">
+          <p>자막 생성 시 영상 한 편의 길이를 1분 단위로 올려 계산합니다. 한 언어로 함께 번역해도 같은 시간이 차감됩니다.</p>
+          <p>이미 만든 자막을 따로 번역하면 마지막 자막 종료 시각까지 계산합니다. 예를 들어 12분 30초는 13분을 사용합니다.</p>
+          <p>AI 작업을 시작하면 필요한 시간을 먼저 확보합니다. 작업 완료 후 차감하며, 실패하거나 취소하면 처리 상태를 확인한 뒤 남은 시간에 반영합니다.</p>
+          <p>사용한 이용 시간이 환불되면 남은 시간에서 먼저 뺍니다. 부족한 시간은 다음 충전에서 차감하며 결제 전에 알려 드립니다.</p>
+          <p>30분 동안 진행이 없으면 예약이 해제됩니다. 완료 후 저장이 끊겼다면 24시간 안에 같은 작업에서 결과를 다시 받아 주세요.</p>
+          <p>영상에서 추출한 오디오와 번역에 필요한 자막을 자막라인 서버를 거쳐 OpenAI로 보냅니다. 자막 가져오기, 직접 편집, 파일 저장은 무료입니다.</p>
+        </div>
+      </details>
+      <details id="timeManage" class="settings-group" hidden>
+        <summary><span class="es-icon es-icon--settings settings-row-icon" aria-hidden="true"></span><span class="settings-row-title">계정 · 앱 정보</span></summary>
+        <div class="time-fields">
+          <p id="timeVersion" class="hint"></p>
+          <button id="timeCheckUpdate" type="button">Google Play에서 업데이트 확인</button>
+          <button id="timeLogout" type="button">로그아웃</button>
+          <button id="timeDelete" class="danger" type="button">계정 삭제 요청 안내</button>
+          <details id="timeOldKey">
+            <summary>이전 버전의 저장된 키</summary>
+            <p class="hint">새 작업은 이전에 저장한 개인 API 키를 사용하지 않습니다. 키를 삭제해도 기기의 자막은 유지됩니다.</p>
+            <button id="timeClearKey" type="button" class="danger">이 기기에서 키 삭제</button>
+          </details>
+          <button id="timeClearRelay" type="button" class="danger" hidden>이전 테스트 연결 삭제</button>
+          <button id="timeClearModels" type="button" class="danger" hidden>이전 버전의 인식 모델 삭제</button>
+        </div>
+      </details>
       <details id="fileGenerationSettings" class="settings-group" open>
         <summary><span class="es-icon es-icon--video settings-row-icon" aria-hidden="true"></span><span class="settings-row-title">기본 자막 생성 방식</span><span id="fileGenerationSummary"></span></summary>
         <fieldset id="fileGenerationChoices" class="settings-section file-generation-choices" aria-label="기본 자막 생성 방식" aria-describedby="fileGenerationStatus" disabled>
@@ -309,6 +377,54 @@
     </section>
   </main>
   <nav class="app-nav" aria-label="주 메뉴"><button id="navVideo" type="button" aria-controls="videoView"><span class="es-icon es-icon--video" aria-hidden="true"></span>영상 추가</button><button id="navJobs" type="button" aria-controls="jobsView" aria-current="page"><span class="es-icon es-icon--jobs" aria-hidden="true"></span>작업</button><button id="navResults" type="button" aria-controls="resultsView"><span class="es-icon es-icon--results" aria-hidden="true"></span>결과</button><button id="navSettings" type="button" aria-controls="settingsView"><span class="es-icon es-icon--settings" aria-hidden="true"></span>설정</button></nav>
+  <dialog id="timeDialog" class="time-dialog" aria-labelledby="timeTitle">
+    <div class="time-dialog-heading">
+      <h2 id="timeTitle" tabindex="-1"></h2>
+      <button id="timeClose" type="button">닫기</button>
+    </div>
+    <div id="timeLanguageSearch" hidden>
+      <label>언어 검색<input type="search" id="timeLanguageQuery" placeholder="한국어, English, ja" autocomplete="off" /></label>
+      <p id="timeLanguageCount" class="hint" role="status"></p>
+      <div id="timeLanguageOptions" class="time-fields"></div>
+    </div>
+    <div id="timeQuote" hidden>
+      <p id="timeFile"></p>
+      <p id="timeSelection" class="hint"></p>
+      <dl class="time-breakdown">
+        <div><dt>필요한 시간</dt><dd id="timeCost"></dd></div>
+        <div><dt>현재 잔액</dt><dd id="timeBefore"></dd></div>
+        <div><dt id="timeAfterLabel"></dt><dd id="timeAfter"></dd></div>
+      </dl>
+      <p id="timeTransfer" class="hint"></p>
+    </div>
+    <div id="timePurchase" hidden>
+      <div class="time-panel">
+        <h3>현재 보유 시간</h3>
+        <strong id="timePurchaseBalance"></strong>
+        <p id="timePurchaseHeld" class="hint"></p>
+      </div>
+      <h3>충전할 시간</h3>
+      <p class="hint">한 번에 30분부터 180분까지 10분 단위로 충전할 수 있습니다.</p>
+      <p id="timeUnitPrice" class="hint"></p>
+      <div class="time-stepper">
+        <button id="timeMinus" type="button" aria-label="10분 줄이기">−</button>
+        <output id="timeQuantity" aria-live="polite"></output>
+        <button id="timePlus" type="button" aria-label="10분 늘리기">+</button>
+      </div>
+      <p id="timePurchaseOffset" role="status"></p>
+      <dl class="time-breakdown">
+        <div><dt>충전 후 잔액</dt><dd id="timeTotal"></dd></div>
+        <div><dt>결제 금액</dt><dd id="timePrice"></dd></div>
+      </dl>
+      <p class="hint">Google Play에서 한 번만 결제합니다. 영상별로 1분 단위로 올려 차감합니다. 광고 제거 구독은 별도입니다.</p>
+    </div>
+    <p id="timeDialogStatus" class="hint" role="status"></p>
+    <div class="time-actions">
+      <button id="timeReturn" type="button">작업으로 돌아가기</button>
+      <button id="timeRetry" type="button">결제 정보 다시 확인</button>
+      <button id="timeConfirm" type="button" class="primary"></button>
+    </div>
+  </dialog>
   <dialog id="playUpdateDialog" class="play-update-dialog" aria-labelledby="playUpdateTitle" aria-describedby="playUpdateBody">
     <h2 id="playUpdateTitle">업데이트가 있어요</h2>
     <p id="playUpdateBody">Google Play에서 새 버전을 받을 수 있어요.</p>

@@ -4,7 +4,11 @@
 
 웹에서는 `ffmpeg.wasm`, Android에서는 Media3로 오디오를 추출합니다. Android 앱은 구간별 진행 상태를 기기에 저장하여 중단된 작업을 이어갈 수 있습니다.
 
-이 앱은 서비스 운영자의 OpenAI API 키를 제공하지 않습니다. Worker 프록시 모드와 브라우저 직접 호출 모드 모두에서 각 사용자가 자신의 OpenAI API 키를 입력해야 합니다.
+웹의 Worker 프록시와 브라우저 직접 호출은 사용자가 자신의 OpenAI API 키를 입력합니다.
+
+## Android 이용 시간 버전 · SUB-038
+
+개발 중인 Android 버전은 기존 자막 가져오기와 직접 편집, 파일 저장을 무료로 제공합니다. 새 AI 작업은 Google 로그인과 이용 시간 확인 후 시작합니다. 운영자 API 키는 [이용 시간 서버](server/subtitle-time/README.md)에서만 사용합니다. [빌드 구성과 검증 범위](android/README.md)를 먼저 확인하세요. 아래의 이전 버전 연결 방식과 공개 APK는 이 변경이 반영되기 전의 기록입니다.
 
 ## Android 0.10.0 테스트 서버 연결
 
@@ -18,7 +22,7 @@
 
 **주의:** 아래 공개 GitHub 릴리스 APK v0.4.0은 과거 버전이며, v0.8.0 디자인을 포함하지 않습니다. 새 디버그 APK는 GitHub Actions의 검증 아티팩트에서 확인할 수 있습니다. 실제 Play Store 테스트 배포는 별도 서명키·Play 서비스 계정 설정이 필요합니다.
 
-## Android 앱
+## 이전 Android 앱
 
 **[Android 0.4.0 APK 다운로드](https://github.com/hebi10/subtitle-workbench/releases/download/v0.4.0/haebi-subtitles-0.4.0.apk)** · [릴리스 안내](https://github.com/hebi10/subtitle-workbench/releases/tag/v0.4.0)
 

@@ -1,0 +1,22 @@
+# Explicit runtime allowlist. Never package local keys, tests or other services.
+*
+!package.json
+!package-lock.json
+!subtitle-time/
+!review-relay/
+subtitle-time/*
+review-relay/*
+!subtitle-time/ai.mjs
+!subtitle-time/cipher.mjs
+!subtitle-time/config.mjs
+!subtitle-time/firebase.mjs
+!subtitle-time/firestore-ledger.mjs
+!subtitle-time/http.mjs
+!subtitle-time/languages.json
+!subtitle-time/ledger.mjs
+!subtitle-time/play.mjs
+!subtitle-time/policy.mjs
+!subtitle-time/service.mjs
+!review-relay/audio.mjs
+!review-relay/errors.mjs
+!review-relay/validation.mjs

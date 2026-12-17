@@ -24,6 +24,7 @@ final class MonetizationController {
     private boolean resumed;
     private boolean adLoading;
     private boolean bannerLoaded;
+    private boolean timeScreen;
     private boolean destroyed;
 
     MonetizationController(Activity activity, FrameLayout slot, Runnable subscriptionChanged) {
@@ -41,6 +42,14 @@ final class MonetizationController {
     }
 
     private boolean subscriptionsVerified() { return subscriptions.verified(); }
+
+    boolean paymentActive() { return subscriptions.paymentActive(); }
+
+    void setTimeScreen(boolean visible) {
+        timeScreen = visible;
+        updateVisibility();
+        maybeRequestBanner();
+    }
 
     void setScreen(String screen) {
         this.screen = screen;
@@ -74,7 +83,8 @@ final class MonetizationController {
     }
 
     private boolean canShowAds() {
-        return resumed && !destroyed && "video".equals(screen) && consent.canRequestAds() && !subscriptionsVerified();
+        return resumed && !destroyed && !timeScreen && subscriptions.allowsAds()
+                && "video".equals(screen) && consent.canRequestAds() && !subscriptionsVerified();
     }
 
     private void maybeRequestBanner() {

@@ -23,6 +23,8 @@ $snapshot = Join-Path $buildBase ('sources/' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path "$snapshot/android/app", "$snapshot/src" | Out-Null
 Copy-Item -LiteralPath "$workspace/android/app/src" -Destination "$snapshot/android/app" -Recurse
 Copy-Item -LiteralPath "$workspace/android/web" -Destination "$snapshot/android" -Recurse
+New-Item -ItemType Directory -Force -Path "$snapshot/server/subtitle-time" | Out-Null
+Copy-Item -LiteralPath "$workspace/server/subtitle-time/languages.json" -Destination "$snapshot/server/subtitle-time"
 Copy-Item -LiteralPath "$workspace/android/gradle" -Destination "$snapshot/android" -Recurse
 Copy-Item -LiteralPath "$workspace/android/app/build.gradle" -Destination "$snapshot/android/app"
 foreach ($file in @('settings.gradle', 'build.gradle', 'gradle.properties', 'gradlew', 'gradlew.bat')) {

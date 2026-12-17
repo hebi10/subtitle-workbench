@@ -49,6 +49,10 @@ public final class MainActivity extends Activity {
     private boolean resumed;
     private boolean editorScreen;
     private MonetizationController monetization;
+    private TimeAccount timeAccount;
+    private volatile boolean timeSheetOpen;
+    private long walletRevision;
+    private boolean oldKey, oldRelay, oldModels;
     private JobStore store;
     private SecretStore secrets;
     private CloudAccessStore cloud;
@@ -73,8 +77,14 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         store = new JobStore(this);
+        io.execute(store::fillMissingCueCounts);
         secrets = new SecretStore(this);
         cloud = new CloudAccessStore(this);
+        if (PaidSettings.ENABLED) io.execute(() -> {
+            oldKey = secrets.hasKey();
+            oldRelay = cloud.hasRelayCode();
+            oldModels = hasLegacyModels();
+        });
         fileGeneration = new FileGenerationSettings(this);
         documents = new PendingDocument(getFilesDir());
         draftMedia = new FileDraftMedia(this);
@@ -91,6 +101,11 @@ public final class MainActivity extends Activity {
         content.addView(adSlot, new android.widget.LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
         monetization = new MonetizationController(this, adSlot, this::emitSubscriptionState);
+        if (PaidSettings.ENABLED) timeAccount = new TimeAccount(this, () -> {
+            if (destroyed || timeAccount == null) return;
+            monetization.setTimeScreen(timeSheetOpen || timeAccount.busy());
+            emit("timeChanged", "");
+        });
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
@@ -184,6 +199,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         if (web != null) web.onResume();
+        if (timeAccount != null) timeAccount.onResume();
         if (monetization != null) monetization.resume();
         if (pendingOnDeviceJobId != null && web != null) {
             String savedId = pendingOnDeviceJobId;
@@ -208,6 +224,8 @@ public final class MainActivity extends Activity {
 
     private boolean canPresentPlayUpdate() {
         return isTrustedPlayPage() && playPageReady && resumed && hasWindowFocus() && !editorScreen
+                && !timeSheetOpen && (timeAccount == null || !timeAccount.busy())
+                && (monetization == null || !monetization.paymentActive())
                 && !handlingFileShare && !startingFileDraft && pendingId == null && copyingDraft == null
                 && keyDialog == null && !offlineScreenOpen && !offlineScreenReturned
                 && (inlinePreview == null || !inlinePreview.isOpen()) && !JobService.hasActiveWork();
@@ -263,8 +281,51 @@ public final class MainActivity extends Activity {
             String method = request.getString("method");
             JSONObject params = request.optJSONObject("params");
             if (params == null) params = new JSONObject();
+            if (PaidSettings.ENABLED) {
+                if (!PaidSettings.allowed(method)) throw new IllegalArgumentException("새 AI 작업은 이용 시간으로만 시작할 수 있습니다.");
+                if (params.has("jobId")) requireVisibleJob(params.getString("jobId"));
+                if ("buySubscription".equals(method) && (timeSheetOpen || timeAccount.busy()))
+                    throw new IllegalArgumentException("진행 중인 요청이 끝난 후 다시 시도해 주세요.");
+            } else if (method.startsWith("time")) throw new IllegalArgumentException("이 빌드에서는 충전을 사용할 수 없습니다.");
             Object result;
             switch (method) {
+                case "timeSheet":
+                    timeSheetOpen = params.getBoolean("open");
+                    runOnUiThread(() -> { if (!destroyed) monetization.setTimeScreen(timeSheetOpen || timeAccount.busy()); });
+                    result = true; break;
+                case "timeCheckUpdate":
+                    String versionRequest = id;
+                    runOnUiThread(() -> {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + getPackageName())));
+                            reply(versionRequest, true, null);
+                        } catch (RuntimeException ignored) { reply(versionRequest, null, "Google Play를 열 수 없습니다."); }
+                    });
+                    return;
+                case "timeLogin": case "timeLogout": case "timeRefresh": case "timeBuy": case "timeDelete":
+                    if (!"timeRefresh".equals(method) && (startingFileDraft || JobService.hasActiveWork()
+                            || store.runnableJobs().length() > 0))
+                        throw new IllegalArgumentException("작업이 끝나거나 일시정지된 뒤 다시 시도해 주세요.");
+                    String timeRequest = id;
+                    JSONObject timeParams = params;
+                    runOnUiThread(() -> {
+                        if (destroyed) return;
+                        if (monetization.paymentActive()) { reply(timeRequest, null, "기존 결제 완료 후 다시 시도해 주세요."); return; }
+                        timeAccount.action(method, timeParams, (value, error) -> reply(timeRequest, value, error));
+                    });
+                    return;
+                case "timeTranslate":
+                    result = startTranslation(params); break;
+                case "timeCancel":
+                    result = cancelTimeJob(params.getString("jobId")); break;
+                case "timeClearModels":
+                    requireIdleForKeyChange();
+                    if (!params.optBoolean("confirmed")) throw new IllegalArgumentException("모델 삭제를 확인해 주세요.");
+                    OfflineModelInstaller installer = new OfflineModelInstaller(this);
+                    try {
+                        for (OfflineModelCatalog.Spec model : OfflineModelCatalog.MODELS) installer.delete(model);
+                    } finally { oldModels = hasLegacyModels(); }
+                    result = true; break;
                 case "playUpdate":
                     String updateOperation = params.optString("operation");
                     String updateAction = params.optString("action");
@@ -279,6 +340,24 @@ public final class MainActivity extends Activity {
                     });
                     return;
                 case "status":
+                    if (PaidSettings.ENABLED) {
+                        JSONObject account = timeAccount.snapshot();
+                        long revision = JobService.WALLET_REVISION.get();
+                        if (revision != walletRevision && account.optBoolean("signedIn") && !timeAccount.busy()) {
+                            walletRevision = revision;
+                            runOnUiThread(() -> {
+                                if (!destroyed) timeAccount.action("timeRefresh", new JSONObject(), (value, error) -> {});
+                            });
+                        }
+                        result = new JSONObject().put("paidEnabled", true).put("timeAccount", account)
+                                .put("versionName", BuildConfig.VERSION_NAME).put("jobs", visibleJobs(account.optString("accountId")))
+                                .put("hasPersonalKey", oldKey).put("hasOldRelay", oldRelay).put("hasOldModels", oldModels)
+                                .put("fileGeneration", new JSONObject().put("mode", "paid"))
+                                .put("settings", readSettings()).put("maxDurationMs", JobStore.MAX_DURATION_MS)
+                                .put("fileDraft", draftMedia.bridge()).put("fileDraftShareError", shareError);
+                        shareError = "";
+                        break;
+                    }
                     JSONObject cloudStatus = cloud.status();
                     result = cloudStatus.put("fileGeneration", fileGeneration.status(cloudStatus)).put("jobs", store.list())
                             .put("settings", readSettings()).put("keyCheck", readConnectionCheck()).put("maxDurationMs", JobStore.MAX_DURATION_MS)
@@ -320,7 +399,8 @@ public final class MainActivity extends Activity {
                     return;
                 case "getSettings": result = readSettings(); break;
                 case "setSettings":
-                    JSONObject options = checkedSettings(params.getJSONObject("settings"));
+                    JSONObject options = PaidSettings.ENABLED ? PaidSettings.defaults(params.getJSONObject("settings"))
+                            : checkedSettings(params.getJSONObject("settings"));
                     if (!getSharedPreferences("app_settings", MODE_PRIVATE).edit().putString("settings", options.toString()).remove("keyCheck").commit())
                         throw new IllegalStateException("설정을 저장할 수 없습니다.");
                     result = options; break;
@@ -336,6 +416,7 @@ public final class MainActivity extends Activity {
                     requireIdleForKeyChange();
                     invalidateConnectionCheck();
                     secrets.clearKey();
+                    if (PaidSettings.ENABLED) { oldKey = secrets.hasKey(); result = !oldKey; break; }
                     result = cloud.status(); break;
                 case "setReviewRelay":
                     requireIdleForKeyChange();
@@ -351,6 +432,7 @@ public final class MainActivity extends Activity {
                     requireIdleForKeyChange();
                     invalidateConnectionCheck();
                     cloud.clearRelay();
+                    if (PaidSettings.ENABLED) { oldRelay = cloud.hasRelayCode(); result = !oldRelay; break; }
                     result = cloud.status(); break;
                 case "checkConnection":
                     checkConnection(id, checkedSettings(params.has("settings") ? params.getJSONObject("settings") : readSettings()));
@@ -390,6 +472,8 @@ public final class MainActivity extends Activity {
                 case "prepareLocalTranslation":
                     prepareLocalTranslation(id, trialSettings(params.getJSONObject("settings"))); return;
                 case "saveFileDraftChoices":
+                    if (PaidSettings.ENABLED && !"paid".equals(params.getJSONObject("choices").optString("mode")))
+                        throw new IllegalArgumentException("이용 시간으로 진행할 작업을 선택해 주세요.");
                     result = draftMedia.saveChoices(params.getString("draftId"), params.getJSONObject("choices"),
                             localTranslationTrial());
                     break;
@@ -414,7 +498,10 @@ public final class MainActivity extends Activity {
                 case "resume":
                     String resumeId = params.getString("jobId");
                     JSONObject resumeJob = store.get(resumeId);
-                    if (resumeJob.optBoolean("requiresCloud", true))
+                    if (PaidSettings.ENABLED) {
+                        requireTimeApi(resumeJob);
+                        if (params.has("translationModel")) throw new IllegalArgumentException("작업의 번역 설정은 바꿀 수 없습니다.");
+                    } else if (resumeJob.optBoolean("requiresCloud", true))
                         CloudJobDestination.requireMatch(resumeJob.getJSONObject("settings"), cloud.current());
                     if (queueResume(store, resumeId, params.has("translationModel") ? params.getString("translationModel") : null)) {
                         String requestId = id;
@@ -539,6 +626,87 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean hasLegacyModels() {
+        OfflineModelInstaller installer = new OfflineModelInstaller(this);
+        for (OfflineModelCatalog.Spec model : OfflineModelCatalog.MODELS)
+            if (installer.hasLocalData(model)) return true;
+        return false;
+    }
+
+    private JSONArray visibleJobs(String owner) throws Exception {
+        JSONArray all = store.list(), visible = new JSONArray();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject job = all.getJSONObject(i);
+            JSONObject settings = job.getJSONObject("settings");
+            if (!PaidSettings.isPaid(settings) || (!owner.isEmpty() && owner.equals(settings.optString("accountId"))))
+                visible.put(job);
+        }
+        return visible;
+    }
+
+    private void requireVisibleJob(String id) throws Exception {
+        JSONObject settings = store.get(id).getJSONObject("settings");
+        if (PaidSettings.isPaid(settings) && !settings.getString("accountId").equals(timeAccount.snapshot().optString("accountId")))
+            throw new IllegalArgumentException("이 작업을 만든 Google 계정으로 로그인해 주세요.");
+    }
+
+    private TimeApi requireTimeApi(JSONObject job) throws Exception {
+        JSONObject settings = job.getJSONObject("settings");
+        if (!PaidSettings.isPaid(settings) || settings.optBoolean("released"))
+            throw new IllegalArgumentException("기존 자막은 그대로 보관됩니다. 새 AI 작업은 사용 시간을 확인한 뒤 시작해 주세요.");
+        try { return TimeAccount.requireApi(this, settings.getString("accountId")); }
+        catch (TimeApi.Failure e) { throw new IllegalArgumentException(e.getMessage()); }
+    }
+
+    private void requireQuote(JSONObject settings) throws Exception {
+        JSONObject wallet = timeAccount.snapshot();
+        if (!PaidSettings.isPaid(settings) || !wallet.optBoolean("signedIn")
+                || !wallet.optString("accountId").equals(settings.getString("accountId")))
+            throw new IllegalArgumentException("사용 시간을 확인한 Google 계정으로 로그인해 주세요.");
+        if (timeAccount.busy() || wallet.optBoolean("stale"))
+            throw new IllegalArgumentException("잔액을 다시 확인한 뒤 시작해 주세요.");
+        if (!wallet.optBoolean("salesEnabled"))
+            throw new IllegalArgumentException("결제 내역을 점검하고 있습니다. 기존 자막은 계속 이용할 수 있습니다.");
+        if (wallet.optInt("availableMinutes") < settings.getInt("minutes"))
+            throw new IllegalArgumentException("사용 가능한 시간이 부족합니다. 충전 후 다시 시작해 주세요.");
+    }
+
+    private JSONObject startTranslation(JSONObject params) throws Exception {
+        String sourceId = params.getString("jobId");
+        String id = java.util.UUID.fromString(params.getString("requestId")).toString();
+        JSONObject settings = PaidSettings.job(new JSONObject().put("translate", true)
+                        .put("targetLanguage", params.getString("targetLanguage")), params.optString("accountId"),
+                PaidSettings.duration(store.cues(sourceId)), params.optInt("minutes"), true);
+        requireQuote(settings);
+        synchronized (JobStore.WORKER_LOCK) {
+            store.createTranslation(id, sourceId, params.getLong("updatedAt"), settings);
+        }
+        try { JobService.start(this, id); }
+        catch (RuntimeException failure) {
+            synchronized (JobStore.WORKER_LOCK) {
+                if (!JobService.isWorking(id) && "queued".equals(store.get(id).optString("status")))
+                    store.setStatus(id, "paused", "작업 목록에서 번역을 이어해 주세요.");
+            }
+        }
+        return new JSONObject().put("jobId", id);
+    }
+
+    private boolean cancelTimeJob(String id) throws Exception {
+        JSONObject job = store.get(id);
+        if (JobService.isWorking(id) || !("paused".equals(job.getString("status")) || "error".equals(job.getString("status"))))
+            throw new IllegalArgumentException("일시정지가 끝난 뒤 취소해 주세요.");
+        TimeApi api = requireTimeApi(job);
+        try {
+            JSONObject status = api.post("cancel", new JSONObject().put("jobId", id));
+            if (!"released".equals(status.optString("state")))
+                throw new IllegalArgumentException("결과가 이미 저장되었습니다. 이어하기로 결과를 받아 주세요.");
+        } catch (TimeApi.Failure failure) {
+            if (!"NOT_FOUND".equals(failure.code)) throw new IllegalArgumentException(failure.getMessage());
+        }
+        store.markReleased(id, "취소된 작업입니다. 이용 시간은 차감되지 않았습니다.");
+        return true;
+    }
+
     private JSONObject jobPayload(String id) throws Exception {
         return new JSONObject().put("job", store.get(id)).put("cues", store.cues(id));
     }
@@ -589,6 +757,8 @@ public final class MainActivity extends Activity {
             JSONObject job = store.get(id);
             String status = job.optString("status");
             if ("completed".equals(status)) return false;
+            if (job.optJSONObject("settings").optBoolean("released"))
+                throw new IllegalArgumentException("예약이 해제된 작업은 다시 시작할 수 없습니다.");
             if (JobService.isWorking(id) || "queued".equals(status) || "running".equals(status))
                 throw new IllegalArgumentException("작업이 시작되었거나 진행 중인 요청을 정리하고 있습니다. 잠시 기다려 주세요.");
             if (model != null) store.updateTranslationModel(id, model);
@@ -600,6 +770,11 @@ public final class MainActivity extends Activity {
     private JSONObject readSettings() throws Exception {
         SharedPreferences preferences = getSharedPreferences("app_settings", MODE_PRIVATE);
         JSONObject saved = new JSONObject(preferences.getString("settings", "{}"));
+        if (PaidSettings.ENABLED) {
+            if (!PaidSettings.supported(saved.optString("sourceLanguage", "auto"), saved.optString("targetLanguage", "ko")))
+                return PaidSettings.defaults(new JSONObject());
+            return PaidSettings.defaults(saved);
+        }
         if (preferences.getInt("settingsVersion", 0) < 2) {
             saved = AppSettings.upgrade(saved);
             if (!preferences.edit().putString("settings", saved.toString()).putInt("settingsVersion", 2).remove("keyCheck").commit())
@@ -854,6 +1029,16 @@ public final class MainActivity extends Activity {
     private void startFileDraft(String id, JSONObject params) throws Exception {
         if (startingFileDraft) throw new IllegalArgumentException("영상을 준비하는 중입니다. 잠시 기다려 주세요.");
         String mode = params.optString("mode");
+        if (PaidSettings.ENABLED) {
+            if (!"paid".equals(mode)) throw new IllegalArgumentException("이용 시간과 언어를 다시 확인해 주세요.");
+            FileDraft selected = draftMedia.require(params.getString("draftId"));
+            JSONObject paid = PaidSettings.job(params.getJSONObject("settings"), params.optString("accountId"),
+                    selected.durationMs, params.optInt("minutes"), false);
+            requireQuote(paid);
+            if (selected.durable) launchFileDraft(id, selected, null, paid);
+            else confirmDraftCopy(id, selected, null, paid);
+            return;
+        }
         if (!FileGenerationSettings.LOCAL.equals(mode) && !FileGenerationSettings.PERSONAL.equals(mode))
             throw new IllegalArgumentException("음성 인식 방식을 선택해 주세요.");
         FileDraft draft = draftMedia.require(params.getString("draftId"));
@@ -978,7 +1163,8 @@ public final class MainActivity extends Activity {
             FileDraft latest = draftMedia.require(draft.id);
             if (!latest.uri.equals(draft.uri) || !latest.durable)
                 throw new IllegalArgumentException("선택한 영상이 바뀌었습니다. 새 작업의 영상 정보를 확인해 주세요.");
-            if (AppSettings.requiresCloud(settings)) ensurePersonalFileAccess(settings);
+            if (PaidSettings.ENABLED) requireQuote(settings);
+            else if (AppSettings.requiresCloud(settings)) ensurePersonalFileAccess(settings);
             if (localModel != null) {
                 FileDraftMedia.reserveLocal(draft.id);
                 openOffline(id, OfflineVoskActivity.ENTRY_FILE, localModel, draft, settings);
@@ -988,6 +1174,14 @@ public final class MainActivity extends Activity {
                 throw new IllegalArgumentException("오디오 추출을 위해 기기 저장 공간을 64MB 이상 확보해 주세요.");
             String claimed = draftMedia.queuedJob(draft.id);
             jobId = claimed.isEmpty() ? store.createPrepared(draft.uri, draft.name, draft.durationMs, settings) : claimed;
+            if (PaidSettings.ENABLED && !claimed.isEmpty()) {
+                JSONObject existing = store.get(claimed).getJSONObject("settings");
+                requireTimeApi(store.get(claimed));
+                for (String field : new String[]{"accountId", "minutes", "sourceLanguage", "targetLanguage", "translate"}) {
+                    if (!existing.get(field).equals(settings.get(field)))
+                        throw new IllegalArgumentException("이미 등록된 작업입니다. 작업 목록에서 기존 설정을 확인해 주세요.");
+                }
+            }
             if (claimed.isEmpty()) {
                 try { draftMedia.claim(draft.id, jobId); }
                 catch (RuntimeException error) { store.cancelPrepared(jobId); throw error; }
@@ -1186,6 +1380,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        if (timeAccount != null) timeAccount.close();
         if (playUpdate != null) playUpdate.onDestroy();
         if (inlinePreview != null) inlinePreview.close();
         if (keyDialog != null) keyDialog.dismiss();

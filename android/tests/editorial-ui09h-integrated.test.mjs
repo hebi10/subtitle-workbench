@@ -97,6 +97,37 @@ async function measure(page, device, screen, width, theme) {
   return { device, screen, width, theme, ...metrics };
 }
 
+test('Android CI reuses only Gradle dependencies from a successful build after a Maven rate limit', async () => {
+  const action = await readFile(join(root, '.github/actions/prepare-android-debug/action.yml'), 'utf8');
+  assert.match(action, /hashFiles\('android\/\*\*\/\*\.gradle'.*gradle-wrapper\.properties'/);
+  const build = action.indexOf('assembleDebug assembleDebugAndroidTest');
+  const save = action.indexOf('uses: actions/cache/save@');
+  const recovery = action.lastIndexOf('uses: actions/cache/restore@');
+  const initial = action.indexOf('uses: actions/cache/restore@');
+  assert.ok(initial >= 0 && initial < build && build < save && save < recovery);
+  assert.match(action.slice(build, save), /echo 'limited=true' >> "\$GITHUB_OUTPUT"/);
+  assert.equal(action.match(/if: steps\.assemble\.outputs\.limited == 'true'/g)?.length, 2);
+  assert.match(action, /cache-hit != 'true' && steps\.assemble\.outputs\.limited != 'true'/);
+  assert.match(action.slice(recovery), /fail-on-cache-miss: true/);
+  assert.equal(action.match(/key: .*steps\.deps\.outputs\.cache-primary-key/g)?.length, 2);
+  assert.equal(action.match(/~\/\.gradle\/caches\/modules-2/g)?.length, 3);
+  assert.doesNotMatch(action, /restore-keys:|\.apk|app\/build|gradle\.properties|cache: gradle/);
+  assert.match(action.slice(recovery), /--offline .*assembleDebug assembleDebugAndroidTest/);
+});
+
+test('Android CI limits the Maven retry to APK assembly and keeps verification mandatory', async () => {
+  const action = await readFile(join(root, '.github/actions/prepare-android-debug/action.yml'), 'utf8');
+  assert.match(action, /assembleDebug assembleDebugAndroidTest/);
+  assert.match(action, /Received status code 429/);
+  assert.doesNotMatch(action, /connectedDebugAndroidTest|testDebugUnitTest|lintDebug|continue-on-error/);
+  for (const name of ['verify', 'android-time-admission', 'ui09a-state-baseline', 'offline-vosk-real-model']) {
+    const source = await readFile(join(root, '.github/workflows/' + name + '.yml'), 'utf8');
+    const setup = source.indexOf('uses: ./.github/actions/prepare-android-debug');
+    const check = source.indexOf(name === 'verify' ? 'testDebugUnitTest lintDebug' : 'uses: reactivecircus/android-emulator-runner');
+    assert.ok(setup >= 0 && check > setup, name + ' must assemble before testing');
+  }
+});
+
 test('UI-09-H keeps all screen, security and screenshot provenance contracts', async () => {
   const [web, mobile, release, baseline, deviceFixture] = await Promise.all([
     readFile(join(root, 'index.html'), 'utf8'),
@@ -119,6 +150,19 @@ test('UI-09-H keeps all screen, security and screenshot provenance contracts', a
   assert.match(release, /skip-play/);
   assert.match(baseline, /editorial-ui09h-integrated\.test\.mjs/);
   assert.match(baseline, /api-level:\s*35/);
+  // The real file picker rejects video-only drafts before showing the estimate.
+  assert.doesNotMatch(baseline, /\s-an\s/);
+  assert.match(baseline, /ffprobe .*?-select_streams a:0/);
+  assert.match(deviceFixture, /METADATA_KEY_HAS_AUDIO/);
+  assert.match(deviceFixture, /MediaStore\.Video\.Media\.getContentUri\(MediaStore\.VOLUME_EXTERNAL_PRIMARY\)/);
+  assert.match(deviceFixture, /try \(TestVideo video = new TestVideo\(context\)\)/);
+  assert.match(deviceFixture, /drafts\.copy\(selected, new CancellationSignal\(\),/);
+  assert.match(deviceFixture, /Uri media = retainTestVideo\(context\);[\s\S]*capturePreview\(context, media, attached, label\)/);
+  const capture = await readFile(join(root, 'scripts/ui09a/capture-android.sh'), 'utf8');
+  assert.match(capture, /am wait-for-broadcast-barrier[\s\S]+EditorialUi09aStateMatrixDeviceTest/);
+  const pull = capture.indexOf('adb pull /sdcard/Android/data/com.haebi.subtitle/files/ui09a-state-matrix/');
+  assert.ok(pull >= 0 && pull < capture.indexOf("grep -q 'OK (1 test)'"),
+    'keep partial captures for diagnosing a failed matrix');
   assert.match(deviceFixture, /ui09a-state-matrix/);
   assert.match(deviceFixture, /getWritableDatabase\(\)\.delete\("jobs", "id=\?", args\)/);
 });
@@ -295,7 +339,7 @@ test('UI-10-H traces all eight Android screen contracts plus the browser three-t
     readFile(join(root, 'assets/play-store/ko-KR/manifest.json'), 'utf8'),
   ]);
   for (const id of ['videoView', 'jobsView', 'resultsView', 'editorView', 'settingsView',
-    'jobsSearch', 'jobsStatusFilter', 'jobsSort', 'resultExportStatus', 'settingsConnectionHealth']) {
+    'jobsSearch', 'jobsQuickFilters', 'jobsSort', 'resultExportStatus', 'settingsConnectionHealth']) {
     assert.equal((view.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1, id);
   }
   assert.match(actions, /function filteredJobsForList\(\)/);
@@ -380,13 +424,13 @@ test('SW-DESIGN-01 quick filters and result rows use existing authoritative sele
     await page.locator('#navJobs').click();
     const filters = page.locator('#jobsQuickFilters');
     await filters.locator('[data-job-filter="completed"]').click();
-    assert.equal(await page.locator('#jobsStatusFilter').inputValue(), 'completed');
+    assert.equal(await filters.locator('[data-job-filter="completed"]').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#jobList .job').count(), 1);
     assert.equal(await page.locator('#jobList .job').getAttribute('data-job-id'), 'complete-1');
     assert.equal(await filters.locator('[aria-pressed="true"]').count(), 1);
-    await page.locator('#jobsBrowse > summary').click();
-    await page.locator('#jobsStatusFilter').selectOption('paused');
-    assert.equal(await filters.locator('[aria-pressed="true"]').count(), 0);
+    await filters.locator('[data-job-filter="paused"]').click();
+    assert.equal(await filters.locator('[aria-pressed="true"]').count(), 1);
+    assert.equal(await filters.locator('[data-job-filter="paused"]').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#jobList .job').getAttribute('data-job-id'), 'partial-1');
     await filters.locator('[data-job-filter="all"]').click();
     assert.equal(await page.locator('#jobList .job').count(), 2);

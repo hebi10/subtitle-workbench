@@ -490,6 +490,7 @@ regression('speaker labels survive editing and preserve the transition marker in
 
 regression('completed work deletion requires explicit confirmation and preserves other jobs', async (page) => {
   const card = jobCard(page, 'complete-1');
+  await card.locator('.job-more > summary').click();
   await card.getByRole('button', { name: '기록 삭제' }).click();
   assert.equal(await page.evaluate(() => window.mockNative.calls.filter((call) => call.method === 'deleteJob').length), 0);
   await card.getByRole('button', { name: '취소', exact: true }).click();
@@ -585,6 +586,7 @@ regression('redesign v0.8 screens stay readable at 320, 390 and 800 pixels', asy
 regression('redesign v0.8 covers editor, API key confirmation and destructive job confirmation', async (page) => {
   await mkdir(join(root, 'output/redesign-android'), { recursive: true });
   await page.locator('#navJobs').click();
+  await jobCard(page, 'complete-1').locator('.job-more > summary').click();
   await jobCard(page, 'complete-1').getByRole('button', { name: '기록 삭제' }).click();
   const confirmJob = jobCard(page, 'complete-1').locator('.delete-warning');
   assert.equal(await confirmJob.isVisible(), true);

@@ -56,7 +56,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
             chmod +x gradlew
-            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.haebi.subtitle.EditorialComponentsDeviceTest,com.haebi.subtitle.EditorialNativeScreensDeviceTest,com.haebi.subtitle.EditorialFullWebViewDeviceTest,com.haebi.subtitle.MicrophoneActivityDeviceTest,com.haebi.subtitle.OfflineVoskDeviceTest,com.haebi.subtitle.SecretStoreDeviceTest,com.haebi.subtitle.PreparedJobDeviceTest,com.haebi.subtitle.ResumeAdmissionDeviceTest
+            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.haebi.subtitle.EditorialComponentsDeviceTest,com.haebi.subtitle.EditorialNativeScreensDeviceTest,com.haebi.subtitle.EditorialFullWebViewDeviceTest,com.haebi.subtitle.MicrophoneActivityDeviceTest,com.haebi.subtitle.OfflineVoskDeviceTest,com.haebi.subtitle.SecretStoreDeviceTest,com.haebi.subtitle.PreparedJobDeviceTest,com.haebi.subtitle.ResumeAdmissionDeviceTest -PSW_LEGACY_REGRESSION=true
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             mkdir -p ../output/editorial-native-3c
@@ -116,6 +116,19 @@ jobs:
             adb exec-out screencap -p > ../output/subtitle-emulator-home.png
             # Reuse this final emulator, after all review captures have been pulled.
             python3 ../scripts/release/final_device_qa.py --output ../output/final-device-qa
+            # Rebuild the default time-credit variant after the legacy migration fixtures.
+            adb shell am force-stop com.haebi.subtitle
+            adb shell settings put system font_scale 1.6
+            adb shell cmd uimode night yes
+            ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            mkdir -p ../output/subtitle-time
+            adb shell am instrument -w -e class com.haebi.subtitle.PaidAdmissionDeviceTest com.haebi.subtitle.test/androidx.test.runner.AndroidJUnitRunner > ../output/subtitle-time/paid.log
+            cat ../output/subtitle-time/paid.log
+            grep -q 'OK (3 tests)' ../output/subtitle-time/paid.log
+            adb pull /sdcard/Android/data/com.haebi.subtitle/files/editorial-5a-webview/time-account.png ../output/subtitle-time/
+            adb pull /sdcard/Android/data/com.haebi.subtitle/files/editorial-5a-webview/time-import.png ../output/subtitle-time/
       - name: Recheck frozen main after device QA
         env:
           GH_TOKEN: ${{ github.token }}
@@ -133,6 +146,7 @@ jobs:
             output/editorial-native-3c/
             output/editorial-5a/
             output/final-device-qa/
+            output/subtitle-time/
             android/app/build/outputs/androidTest-results/connected/
             android/app/build/reports/androidTests/connected/
           if-no-files-found: warn

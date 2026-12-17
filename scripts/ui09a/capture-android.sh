@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Invoked once by android-emulator-runner, not as separate shell lines.
-chmod +x ./gradlew
-./gradlew assembleDebug assembleDebugAndroidTest --no-daemon
+# The workflow builds both APKs with the video fixture before starting this emulator.
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 mkdir -p ../output/ui09a/device ../output/ui09a/native
@@ -31,12 +29,17 @@ for scale in 100 160; do
 
     echo "UI09A capturing Android 15 state matrix: $label"
     adb shell pm clear com.haebi.subtitle
+    # Finish pending package-data broadcasts before the app creates its MediaStore row.
+    adb shell am wait-for-broadcast-barrier
     adb shell am instrument -w -e class com.haebi.subtitle.EditorialUi09aStateMatrixDeviceTest \
       com.haebi.subtitle.test/androidx.test.runner.AndroidJUnitRunner \
       > ../output/ui09a/device/"$label".log
     cat ../output/ui09a/device/"$label".log
+    # Keep the last successful screen even if the next assertion or cleanup fails.
+    if adb shell test -d /sdcard/Android/data/com.haebi.subtitle/files/ui09a-state-matrix; then
+      adb pull /sdcard/Android/data/com.haebi.subtitle/files/ui09a-state-matrix/. ../output/ui09a/device/
+    fi
     grep -q 'OK (1 test)' ../output/ui09a/device/"$label".log
-    adb pull /sdcard/Android/data/com.haebi.subtitle/files/ui09a-state-matrix/. ../output/ui09a/device/
 
     adb shell pm clear com.haebi.subtitle
     adb shell am instrument -w -e class com.haebi.subtitle.EditorialNativeScreensDeviceTest \

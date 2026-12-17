@@ -215,7 +215,9 @@ test('Android WebView UI with a mock native bridge', { skip: !process.env.PLAYWR
       window.nativeEvent({ type: 'status' });
     });
     await page.waitForFunction(() => document.querySelector('.job[data-job-id="partial-1"]').textContent.includes('진행률을 기다리는 중'));
-    assert.match(await page.locator('.job[data-job-id="partial-1"]').innerText(), /03:00:00 · 26구간/);
+    const partialCard = page.locator('.job[data-job-id="partial-1"]');
+    assert.match(await partialCard.locator('.job-meta-text').innerText(), /자막 2개 · 03:00:00/);
+    assert.match(await partialCard.locator('.job-inspection').textContent(), /처리 구간2 \/ 26/);
     await page.evaluate(() => { window.mockNative.jobs[1].progress.extractionPercent = 37; window.nativeEvent({ type: 'status' }); });
     await page.waitForFunction(() => document.querySelector('.job[data-job-id="partial-1"]').textContent.includes('37%'));
     assert.equal(await page.locator('.job[data-job-id="partial-1"]').locator('progress').getAttribute('value'), '12.5');
@@ -241,18 +243,28 @@ test('Android WebView UI with a mock native bridge', { skip: !process.env.PLAYWR
     await page.locator('#backToJobs').click();
     await page.locator('#resultsView').waitFor({ state: 'visible' });
     await page.locator('#navJobs').click();
-    await page.locator('.job[data-job-id="partial-1"] details.job-inspection').evaluate((node) => { node.open = true; });
+    await partialCard.locator('details.job-inspection').evaluate((node) => { node.open = true; });
+    const resume = partialCard.getByRole('button', { name: '이어하기', exact: true });
+    const resumeWithModel = partialCard.getByRole('button', { name: '현재 모델로 이어하기', exact: true });
+    // While resume is pending, the "일시정지 1" filter is visible before the job's pause action.
+    const pause = partialCard.getByRole('button', { name: '일시정지', exact: true });
     await page.evaluate(() => { window.mockNative.methodDelays = { resume: 500 }; });
-    await page.getByRole('button', { name: '이어하기', exact: true }).click();
+    await resume.click();
     await page.evaluate(() => { window.mockNative.jobs[1].progress.elapsedMs = 129000; window.nativeEvent({ type: 'status' }); });
     await page.waitForFunction(() => document.querySelector('.job[data-job-id="partial-1"]').textContent.includes('00:02:09'));
-    assert.equal(await page.getByRole('button', { name: '이어하기', exact: true }).isDisabled(), true);
-    assert.equal(await page.getByRole('button', { name: '현재 모델로 이어하기', exact: true }).isDisabled(), true);
+    assert.equal(await resume.isDisabled(), true);
+    assert.equal(await resumeWithModel.isDisabled(), true);
+    assert.equal(await page.locator('#jobsQuickFilters [data-job-filter="paused"]').isVisible(), true);
     assert.equal(await page.evaluate(() => window.mockNative.calls.filter((call) => call.method === 'resume' && call.params.jobId === 'partial-1').at(-1).params.translationModel), undefined);
-    await page.getByRole('button', { name: '일시정지' }).click();
-    await page.getByRole('button', { name: '현재 모델로 이어하기', exact: true }).click();
+    await pause.click();
+    await resumeWithModel.click();
     await page.waitForFunction(() => window.mockNative.calls.some((call) => call.method === 'resume' && call.params.translationModel === 'fixture-model'));
-    await page.getByRole('button', { name: '일시정지' }).click();
+    await pause.click();
+    await resume.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#jobsQuickFilters [data-job-filter="all"]').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await page.evaluate(() => window.mockNative.calls
+      .filter(call => call.params?.jobId === 'partial-1' && ['pause', 'resume'].includes(call.method))
+      .map(call => call.method)), ['resume', 'pause', 'resume', 'pause']);
     await page.locator('#navVideo').click();
     await page.getByRole('button', { name: '자막 불러오기' }).click();
     await page.waitForFunction(() => document.getElementById('editorName').textContent === '가져온 자막.srt');

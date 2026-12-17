@@ -3,6 +3,7 @@ name: Offline Vosk real model integration
 on:
   pull_request:
     paths:
+      - '.github/actions/prepare-android-debug/action.yml'
       - 'android/app/src/androidTest/java/com/haebi/subtitle/OfflineVoskRealModelDeviceTest.java'
       - '.github/workflows/offline-vosk-real-model.yml'
   workflow_dispatch:
@@ -21,10 +22,9 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+      - uses: ./.github/actions/prepare-android-debug
+        env:
+          ORG_GRADLE_PROJECT_SW_LEGACY_REGRESSION: 'true'
       - name: Enable KVM for Android emulator
         shell: bash
         run: |
@@ -42,8 +42,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -partition-size 2048 -memory 4096
           script: |
-            chmod +x gradlew
-            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.haebi.subtitle.OfflineVoskRealModelDeviceTest
+            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.class=com.haebi.subtitle.OfflineVoskRealModelDeviceTest -PSW_LEGACY_REGRESSION=true
       - name: Upload real-model test results
         if: always()
         uses: actions/upload-artifact@v4

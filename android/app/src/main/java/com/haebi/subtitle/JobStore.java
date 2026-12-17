@@ -29,7 +29,7 @@ public final class JobStore extends SQLiteOpenHelper {
     static final Object WORKER_LOCK = new Object();
     private static final ConcurrentHashMap<String, RunClock> RUN_CLOCKS = new ConcurrentHashMap<>();
 
-    public JobStore(Context context) { super(context.getApplicationContext(), "subtitle_jobs.db", null, 3); }
+    public JobStore(Context context) { super(context.getApplicationContext(), "subtitle_jobs.db", null, 4); }
 
     @Override public void onConfigure(SQLiteDatabase db) {
         db.setForeignKeyConstraintsEnabled(true);
@@ -45,6 +45,7 @@ public final class JobStore extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE payloads (job_id TEXT NOT NULL REFERENCES jobs(id), chunk_index INTEGER NOT NULL, kind TEXT NOT NULL, batch_index INTEGER NOT NULL, part_index INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(job_id,chunk_index,kind,batch_index,part_index))");
         addProgressColumns(db);
         addOriginalIdentity(db);
+        addCueCount(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -54,6 +55,32 @@ public final class JobStore extends SQLiteOpenHelper {
             // checkpoint time as 0 rather than presenting a status write as a saved result.
         }
         if (oldVersion < 3) addOriginalIdentity(db);
+        if (oldVersion < 4) addCueCount(db);
+    }
+
+    private static void addCueCount(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE jobs ADD COLUMN cue_count INTEGER");
+    }
+
+    // Once on opening the upgraded library, off the UI thread. Do not load payloads on every poll.
+    void fillMissingCueCounts() {
+        List<String> pending = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT id FROM jobs WHERE cue_count IS NULL", null)) {
+            while (rows.moveToNext()) pending.add(rows.getString(0));
+        }
+        for (String id : pending) {
+            try {
+                transaction(db -> {
+                    if (get(id).isNull("cueCount")) updateCount(db, id, cues(id).length());
+                });
+            } catch (IllegalArgumentException | IllegalStateException ignored) {
+                // A missing or unreadable legacy result must not block other jobs.
+            }
+        }
+    }
+
+    private static void updateCount(SQLiteDatabase db, String id, int count) {
+        db.execSQL("UPDATE jobs SET cue_count=? WHERE id=?", new Object[]{count, id});
     }
 
     private static void addOriginalIdentity(SQLiteDatabase db) {
@@ -156,12 +183,14 @@ public final class JobStore extends SQLiteOpenHelper {
         validateVideo(uri, durationMs);
         String id = UUID.randomUUID().toString();
         transaction(db -> {
-            JSONObject safe = safeSettings(settings);
-            AppSettings.requireCloudTranscription(safe);
+            boolean paid = PaidSettings.isPaid(settings);
+            JSONObject safe = paid ? PaidSettings.job(settings, settings.getString("accountId"), durationMs,
+                    settings.getInt("minutes"), false) : safeSettings(settings);
+            if (!paid) AppSettings.requireCloudTranscription(safe);
             ContentValues job = jobValues(id, uri, name, durationMs, safe, prepared ? "paused" : "queued");
-            if (prepared) { job.put("stage", "ready"); job.put("progress_message", "시작 전 설정과 API 요금 안내를 확인해 주세요."); }
+            if (prepared) { job.put("stage", "ready"); job.put("progress_message", paid ? "사용 시간 확인 완료" : "시작 전 설정과 API 요금 안내를 확인해 주세요."); }
             db.insertOrThrow("jobs", null, job);
-            insertChunks(db, id, durationMs, AppSettings.transcriptionModel(safe));
+            insertChunks(db, id, durationMs, AppSettings.transcriptionModel(safe), paid ? 0 : PADDING_MS);
         });
         return id;
     }
@@ -172,7 +201,11 @@ public final class JobStore extends SQLiteOpenHelper {
     }
 
     private static void insertChunks(SQLiteDatabase db, String id, long durationMs, String sttModel) {
-        for (ChunkPlan.Segment segment : ChunkPlan.create(durationMs, AppSettings.chunkMs(sttModel), PADDING_MS)) {
+        insertChunks(db, id, durationMs, sttModel, PADDING_MS);
+    }
+
+    private static void insertChunks(SQLiteDatabase db, String id, long durationMs, String sttModel, long padding) {
+        for (ChunkPlan.Segment segment : ChunkPlan.create(durationMs, AppSettings.chunkMs(sttModel), padding)) {
             ContentValues row = new ContentValues();
             row.put("job_id", id); row.put("chunk_index", segment.index); row.put("start_ms", segment.startMs); row.put("end_ms", segment.endMs);
             row.put("extract_start_ms", segment.extractStartMs); row.put("extract_end_ms", segment.extractEndMs);
@@ -182,6 +215,42 @@ public final class JobStore extends SQLiteOpenHelper {
 
     public String importCues(String name, JSONArray cues) {
         return importCues(name, cues, "");
+    }
+
+    // Snapshot the confirmed text separately. No preview URI, credentials or local edits travel with it.
+    void createTranslation(String id, String sourceId, long revision, JSONObject settings) {
+        transaction(db -> {
+            JSONObject original = get(sourceId);
+            if (!"completed".equals(original.optString("status")) || revision != original.getLong("updatedAt"))
+                throw new IllegalArgumentException("저장된 자막이 바뀌었습니다. 다시 확인해 주세요.");
+            JSONArray snapshot = cues(sourceId);
+            long duration = PaidSettings.duration(snapshot);
+            JSONObject safe = PaidSettings.job(settings, settings.getString("accountId"), duration, settings.getInt("minutes"), true);
+            String name = original.getString("name") + " · " + safe.getString("targetLanguage");
+            db.insertOrThrow("jobs", null, jobValues(id, original.getString("uri"), name, duration, safe, "queued"));
+            ContentValues chunk = new ContentValues();
+            chunk.put("job_id", id); chunk.put("chunk_index", 0);
+            chunk.put("start_ms", 0); chunk.put("end_ms", duration);
+            chunk.put("extract_start_ms", 0); chunk.put("extract_end_ms", duration);
+            db.insertOrThrow("chunks", null, chunk);
+            writePayload(db, id, -1, "source", -1, snapshot.toString());
+        });
+    }
+
+    JSONArray originalCues(String id) throws JSONException {
+        return new JSONArray(readPayload(id, -1, "source", -1));
+    }
+
+    void markReleased(String id, String message) {
+        transaction(db -> {
+            JSONObject job = get(id);
+            JSONObject settings = job.getJSONObject("settings");
+            if (!PaidSettings.isPaid(settings) || "completed".equals(job.optString("status"))) return;
+            ContentValues values = new ContentValues();
+            values.put("settings", settings.put("released", true).toString());
+            db.update("jobs", values, "id=?", new String[]{id});
+            setStatus(id, "error", message);
+        });
     }
 
     public String importCues(String name, JSONArray cues, String sourceUri) {
@@ -245,6 +314,7 @@ public final class JobStore extends SQLiteOpenHelper {
             if (model != null) settings.put("sourceLanguage", model.language).put("_offlineModelId", model.id);
             db.insertOrThrow("jobs", null, jobValues(id, sourceUri == null ? "" : sourceUri, name, duration, settings, "completed"));
             writePayload(db, id, -1, "edited", -1, cues.toString());
+            updateCount(db, id, cues.length());
             checkpoint(db, id, 0);
         });
         return id;
@@ -276,9 +346,11 @@ public final class JobStore extends SQLiteOpenHelper {
                 .put("durationMs", number(cursor, "duration_ms")).put("settings", new JSONObject(string(cursor, "settings")))
                 .put("status", string(cursor, "status")).put("stage", string(cursor, "stage")).put("error", string(cursor, "error"))
                 .put("totalChunks", number(cursor, "total_chunks")).put("completedChunks", number(cursor, "completed_chunks"))
+                .put("cueCount", cursor.isNull(cursor.getColumnIndexOrThrow("cue_count")) ? JSONObject.NULL : number(cursor, "cue_count"))
                 .put("createdAt", number(cursor, "created_at")).put("updatedAt", number(cursor, "updated_at"));
             JSONObject settings = result.getJSONObject("settings");
             JSONObject progress = progressSnapshot(result, cursor);
+            if (PaidSettings.isPaid(settings)) return result.put("progress", progress).put("requiresCloud", true);
             boolean localTranslationOnly = AppSettings.LOCAL.equals(AppSettings.translationEngine(settings))
                     && progress.getInt("transcribedChunks") == result.getInt("totalChunks");
             return result.put("progress", progress)
@@ -347,8 +419,8 @@ public final class JobStore extends SQLiteOpenHelper {
         transaction(db -> {
             JSONObject job = get(id);
             String stage = job.optString("stage");
-            boolean paidStage = "transcribing".equals(stage) || "waiting".equals(stage)
-                    || ("translating".equals(stage) && AppSettings.PERSONAL.equals(AppSettings.translationEngine(job.getJSONObject("settings"))));
+            boolean paidStage = !PaidSettings.isPaid(job.getJSONObject("settings")) && ("transcribing".equals(stage) || "waiting".equals(stage)
+                    || ("translating".equals(stage) && AppSettings.PERSONAL.equals(AppSettings.translationEngine(job.getJSONObject("settings")))));
             if ("running".equals(job.optString("status")) && paidStage) {
                 setStatus(id, "paused", "중단된 API 요청의 서버 처리 여부를 확인할 수 없습니다. 저장된 결과는 유지됩니다. 이어하기로 재요청하면 추가 비용이 발생할 수 있습니다.");
                 return;
@@ -415,7 +487,7 @@ public final class JobStore extends SQLiteOpenHelper {
     }
 
     public JSONArray cues(String id) {
-        get(id);
+        JSONObject job = get(id);
         String edited = readPayload(id, -1, "edited", -1);
         try {
             if (edited != null) return new JSONArray(edited);
@@ -431,7 +503,8 @@ public final class JobStore extends SQLiteOpenHelper {
                     }
                 }
             }
-            combined.sort(Comparator.comparingDouble(item -> item.optDouble("start")));
+            if (!"text".equals(job.getJSONObject("settings").optString("kind")))
+                combined.sort(Comparator.comparingDouble(item -> item.optDouble("start")));
             return new JSONArray(combined);
         } catch (JSONException error) { throw corrupt(); }
     }
@@ -441,6 +514,7 @@ public final class JobStore extends SQLiteOpenHelper {
         transaction(db -> {
             if (!"completed".equals(get(id).getString("status"))) throw new IllegalStateException("완료된 작업에서 자막을 편집해 주세요.");
             writePayload(db, id, -1, "edited", -1, cues.toString());
+            updateCount(db, id, cues.length());
             checkpoint(db, id, 0);
         });
     }
@@ -460,12 +534,16 @@ public final class JobStore extends SQLiteOpenHelper {
         if (batches < 0 || batches > (cues.length() + BATCH_SIZE - 1) / BATCH_SIZE) throw new IllegalArgumentException("번역 묶음 수가 올바르지 않습니다.");
         transaction(db -> {
             if (hasTranscription(id, chunk)) return;
-            int expected = get(id).getJSONObject("settings").optBoolean("translate", true) ? (cues.length() + BATCH_SIZE - 1) / BATCH_SIZE : 0;
+            JSONObject settings = get(id).getJSONObject("settings");
+            // Paid results are already translated and must never enter the legacy translation queue.
+            int expected = !PaidSettings.isPaid(settings) && settings.optBoolean("translate", true)
+                    ? (cues.length() + BATCH_SIZE - 1) / BATCH_SIZE : 0;
             if (batches != expected) throw new IllegalArgumentException("번역 묶음 수가 작업 설정과 일치하지 않습니다.");
             writePayload(db, id, chunk, "raw", -1, raw.toString());
             writePayload(db, id, chunk, "cues", -1, cues.toString());
             ContentValues values = new ContentValues(); values.put("transcribed", 1); values.put("batch_count", batches);
             if (db.update("chunks", values, "job_id=? AND chunk_index=?", new String[]{id, Integer.toString(chunk)}) != 1) throw new IllegalStateException("처리 구간을 찾을 수 없습니다.");
+            db.execSQL("UPDATE jobs SET cue_count=cue_count+? WHERE id=?", new Object[]{cues.length(), id});
             checkpoint(db, id, chunk + 1);
         });
     }
@@ -550,7 +628,9 @@ public final class JobStore extends SQLiteOpenHelper {
     }
 
     private static ContentValues jobValues(String id, String uri, String name, long duration, JSONObject settings, String status) {
+        // Old rows remain null until their actual saved payloads have been measured.
         ContentValues row = new ContentValues(); row.put("id", id); row.put("uri", uri); row.put("name", name == null ? "자막" : name.substring(0, Math.min(name.length(), 512))); row.put("duration_ms", duration); row.put("settings", settings.toString()); row.put("status", status); row.put("stage", status); row.put("created_at", System.currentTimeMillis()); row.put("updated_at", System.currentTimeMillis());
+        row.put("cue_count", 0);
         return row;
     }
 

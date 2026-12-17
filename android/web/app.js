@@ -18,6 +18,7 @@ let serial = 0;
 let jobs = [];
 let current = null;
 let history = createEditHistory();
+const interruptedEdits = new Map();
 let page = 0;
 let selectedIndex = 0;
 let revision = 0;
@@ -25,6 +26,7 @@ let savedRevision = 0;
 let saveTimer;
 let saveFlight;
 let refreshing = false;
+let timeStatusQueued = false;
 let view = 'jobs';
 let initialViewSet = false;
 let navigationRevision = 0;
@@ -48,6 +50,7 @@ let savedSettings = { sourceLanguage: 'auto', targetLanguage: 'ko', sttModel: DE
 const preparedEditors = new Map();
 let connection = { hasKey: false, hasPersonalKey: false, cloudMode: 'personal', reviewRelay: { url: '', hasCode: false }, keyCheck: null };
 let fileGeneration = { mode: 'unset', model: null };
+let timeUi = null;
 let fileGenerationRevision = 0;
 let connectionModeDraft = null;
 let relayDraftTouched = false;
@@ -76,7 +79,7 @@ export function nativeCall(method, params = {}) {
     if (!window.Native?.postMessage) { reject(new Error('Android 앱에서 열어 주세요. 네이티브 연결을 찾을 수 없습니다.')); return; }
     const id = `web-${pageSession}-${++serial}`;
     const timeoutMs = ['checkConnection', 'checkPersonalFileKey'].includes(method) ? 65000
-      : ['pickVideo', 'pickFileDraft', 'pickVideoFolder', 'registerPersonalKey', 'startFileDraft', 'prepareLocalTranslation', 'importSubtitles', 'export', 'preview'].includes(method) ? 600000 : 30000;
+      : ['timeRefresh', 'timeLogin', 'timeCancel', 'timeCheckUpdate', 'timeBuy', 'timeDelete', 'timeTranslate', 'pickVideo', 'pickFileDraft', 'pickVideoFolder', 'registerPersonalKey', 'startFileDraft', 'prepareLocalTranslation', 'importSubtitles', 'export', 'preview'].includes(method) ? 600000 : 30000;
     const timeout = setTimeout(() => { pending.delete(id); reject(new Error('앱 응답이 지연되었습니다. 작업 목록을 새로고침한 뒤 다시 시도해 주세요.')); }, timeoutMs);
     pending.set(id, { resolve, reject, timeout });
     try { window.Native.postMessage(JSON.stringify({ id, method, params })); }
@@ -112,8 +115,9 @@ window.onDeviceCaptionSaved = async (jobId, mode = '온디바이스') => {
 };
 window.nativeEvent = (event) => {
   if (['fileDraftChanged', 'fileDraftPicked'].includes(event?.type)) shareArrival = true;
+  if (event?.type === 'timeChanged' && refreshing) timeStatusQueued = true;
   if (event?.type === 'videoFolderChanged' && $('videoFolder').open) void searchVideoFolder();
-  if (event?.type === 'openFileGenerationSettings') {
+  if (!timeUi && event?.type === 'openFileGenerationSettings') {
     void openSettings('fileGenerationSettings').catch((error) => message(error.message || String(error), true));
   }
   if (event?.type === 'subscription') {
@@ -137,7 +141,7 @@ function canConfirmPlayUpdate() {
     visible: !document.hidden,
     view,
     input,
-    blocking: activeActions > 0 || Boolean(saveFlight || changingJob || refreshingResultId ||
+    blocking: activeActions > 0 || timeUi?.blocking() || Boolean(saveFlight || changingJob || refreshingResultId ||
       pendingDeletionId || resultExportInFlight || draftActionBusy || shareArrival || checkingConnection ||
       changingConnection || fileDraft || preparedJobId) || revision !== savedRevision ||
       jobs.some(job => ['queued', 'running'].includes(job.status)) ||
@@ -193,6 +197,7 @@ $('playUpdateDialog').addEventListener('cancel', (event) => {
 document.addEventListener('focusin', () => requestAnimationFrame(renderPlayUpdate));
 
 window.handleNativeBack = () => {
+  if (timeUi?.back()) return true;
   if ($('playUpdateDialog').open) {
     sendPlayUpdate('dismiss');
     return true;
@@ -251,6 +256,7 @@ async function show(next) {
   if (navigation !== navigationRevision) return;
   if (view === 'settings' && next !== 'settings') { $('reviewRelayCode').value = ''; $('apiKey').value = ''; }
   view = next;
+  timeUi?.setView(next);
   renderPlayUpdate();
   void nativeCall('setAdScreen', { screen: next }).catch(() => {});
   document.body.classList.toggle('is-editor', next === 'editor');
@@ -271,6 +277,33 @@ async function openSettings(section = 'apiSettings') {
   $(section).scrollIntoView({ block: 'start' });
 }
 
+async function releasePrivateSelection() {
+  selectionRevision++;
+  changingJob = false;
+  $('resultJobSelector').disabled = false;
+  pendingDeletionId = '';
+  clearTimeout(saveTimer);
+  if (dirty()) {
+    // An expired session must not show or save the previous user's draft under another account.
+    interruptedEdits.set(current.id, { owner: current.settings.accountId, history, selectedIndex, page });
+    message('로그인이 만료되었습니다. 앱을 닫기 전에 같은 계정으로 로그인하고 작업을 열어 편집 내용을 저장하세요.', true);
+  }
+  current = null;
+  savedRevision = revision = selectedIndex = page = 0;
+  history = createEditHistory();
+  $('cueSearch').value = $('cueJump').value = '';
+  for (const id of ['editorName', 'editorCuePosition', 'editorCueTiming', 'editorCueText', 'editorCueOriginal', 'resultName', 'resultMeta']) {
+    $(id).textContent = '';
+  }
+  renderCues();
+  renderResults();
+  if (view === 'editor') {
+    void nativeCall('closeInlinePreview').catch(() => {});
+    if (saveFlight) await saveFlight.catch(() => {});
+    await show('jobs');
+  }
+}
+
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
@@ -279,6 +312,21 @@ async function refresh() {
   const enteredShare = shareArrival;
   try {
     const state = await nativeCall('status');
+    if (state.paidEnabled === true && !timeUi) {
+      const { createTimeUi } = await import('./time-account.js');
+      timeUi = createTimeUi({
+        nativeCall, message, refresh, renderPlayUpdate, formatDuration, formatSavedAt,
+        changeDraft: (options) => {
+          if (!draftOptions || draftActionBusy) return;
+          Object.assign(draftOptions, options);
+          rememberDraftChoices();
+          syncFileDraft();
+        },
+        translate: submitTranslation,
+      });
+      timeUi.setView(view);
+    }
+    document.body.classList.remove('awaiting-status');
     if (state.settings) savedSettings = { ...savedSettings, ...state.settings };
     const firstStatus = !settingsHydrated;
     if (firstStatus) {
@@ -286,6 +334,8 @@ async function refresh() {
       if (!settingsTouched && state.settings) hydrateSettings(state.settings);
     }
     jobs = Array.isArray(state.jobs) ? state.jobs : [];
+    timeUi?.update(state);
+    if (timeUi && current && !timeUi.owns(current)) await releasePrivateSelection();
     const previousMode = connection.cloudMode;
     connection = {
       hasKey: Boolean(state.hasKey), hasPersonalKey: Boolean(state.hasPersonalKey ?? state.hasKey),
@@ -308,7 +358,7 @@ async function refresh() {
     if (!relayDraftTouched) $('reviewRelayUrl').value = connection.reviewRelay.url;
     if (firstStatus) $('apiSettings').open = fileGeneration.mode === 'personal' && !connection.hasKey;
     syncConnection();
-    const fingerprint = JSON.stringify([jobs, connection.hasKey, connection.cloudMode, connection.reviewRelay.url, savedSettings.translationModel, savedSettings.sttModel, pendingDeletionId]);
+    const fingerprint = JSON.stringify([Boolean(timeUi), jobs, connection.hasKey, connection.cloudMode, connection.reviewRelay.url, savedSettings.translationModel, savedSettings.sttModel, pendingDeletionId]);
     if (fingerprint !== jobFingerprint) { renderJobs(); jobFingerprint = fingerprint; }
     if (current && !changingJob) {
       const latest = jobs.find((job) => job.id === current.id);
@@ -344,6 +394,7 @@ async function refresh() {
   } catch (error) { message(error.message, true); }
   finally {
     refreshing = false;
+    if (timeStatusQueued && !document.hidden) { timeStatusQueued = false; void refresh(); }
     renderPlayUpdate();
     if (shareArrival && !enteredShare && !document.hidden) void refresh();
   }
@@ -365,17 +416,27 @@ function prioritizeJobAction(actions, job, ready) {
   if (primary) actions.prepend(primary);
 }
 
-function matchesJobsStatus(job) {
-  if (jobsStatusFilter === 'active') return ['running', 'queued'].includes(job.status);
-  if (jobsStatusFilter === 'ready') return isPrepared(job);
-  if (jobsStatusFilter === 'paused') return job.status === 'paused' && !isPrepared(job);
-  return jobsStatusFilter === 'all' || job.status === jobsStatusFilter;
+function jobFilterState(job) {
+  if (['running', 'queued'].includes(job.status)) return 'active';
+  return isPrepared(job) ? 'ready' : job.status;
 }
 
 function filteredJobsForList() {
   const search = jobsSearchQuery.trim().toLocaleLowerCase('ko-KR');
   const entries = jobs.map((job, index) => ({ job, index }))
-    .filter(({ job }) => matchesJobsStatus(job) && String(job.name || '').toLocaleLowerCase('ko-KR').includes(search));
+    .filter(({ job }) => String(job.name || '').toLocaleLowerCase('ko-KR').includes(search));
+  const counts = { all: entries.length, active: 0, ready: 0, paused: 0, completed: 0, error: 0 };
+  for (const { job } of entries) {
+    const state = jobFilterState(job);
+    if (Object.prototype.hasOwnProperty.call(counts, state)) counts[state]++;
+  }
+  for (const control of $('jobsQuickFilters').querySelectorAll('button')) {
+    const state = control.dataset.jobFilter;
+    const selected = state === jobsStatusFilter;
+    control.setAttribute('aria-pressed', String(selected));
+    control.hidden = !selected && !counts[state] && ['ready', 'paused'].includes(state);
+    control.querySelector('.filter-count').textContent = counts[state];
+  }
   const created = (job) => {
     const value = Number(job.createdAt);
     return Number.isFinite(value) && value > 0 ? value : null;
@@ -387,7 +448,7 @@ function filteredJobsForList() {
     const difference = jobsSortMode === 'newest' ? second - first : first - second;
     return difference || a.index - b.index;
   });
-  return entries.map(({ job }) => job);
+  return entries.map(({ job }) => job).filter(job => jobsStatusFilter === 'all' || jobFilterState(job) === jobsStatusFilter);
 }
 
 function jobVisualMark(job, ready = false) {
@@ -407,9 +468,6 @@ function renderJobs() {
   const existing = jobCards;
   const ordered = [...jobs].sort((a, b) => jobPriority(a) - jobPriority(b));
   const matches = filteredJobsForList();
-  for (const control of $('jobsQuickFilters').querySelectorAll('button')) {
-    control.setAttribute('aria-pressed', String(control.dataset.jobFilter === jobsStatusFilter));
-  }
   jobsMatchCount = matches.length;
   const hasCriteria = Boolean(jobsSearchQuery.trim()) || jobsStatusFilter !== 'all';
   $('jobsMatchCount').hidden = !hasCriteria;
@@ -419,20 +477,22 @@ function renderJobs() {
   const pausedCount = jobs.filter((job) => job.status === 'paused' && !isPrepared(job)).length;
   const completedCount = jobs.filter((job) => job.status === 'completed').length;
   const attentionCount = jobs.filter((job) => job.status === 'error').length;
-  $('jobsSummary').textContent = `전체 ${jobs.length}개 · 진행 ${activeCount} · 준비 ${preparedCount} · 일시정지 ${pausedCount} · 완료 ${completedCount}${attentionCount ? ` · 오류 ${attentionCount}` : ''}`;
+  const summary = `전체 ${jobs.length}개 · 진행 ${activeCount} · 준비 ${preparedCount} · 일시정지 ${pausedCount} · 완료 ${completedCount}${attentionCount ? ` · 오류 ${attentionCount}` : ''}`;
+  if ($('jobsSummary').textContent !== summary) $('jobsSummary').textContent = summary;
   const nextNodes = [];
   if (!jobs.length) nextNodes.push(el('p', '아직 작업이 없습니다. 영상을 선택하거나 자막 파일을 불러오세요.', 'empty'));
   for (const job of ordered) {
     const old = existing.get(job.id);
     const ready = isPrepared(job);
+    const paid = timeUi && job.settings?.transcriptionEngine === 'paid';
     const sameDestination = matchesJobDestination(job);
     const requiresCloud = job.requiresCloud !== false;
     const canRun = !requiresCloud || (connection.hasKey && sameDestination);
-    const renderKey = JSON.stringify([job, connection.hasKey, connection.cloudMode, connection.reviewRelay.url, savedSettings.translationModel, savedSettings.sttModel, jobActionsInFlight.has(job.id), pendingDeletionId === job.id]);
-    if (old && (old.dataset.renderKey === renderKey || (ready && old.dataset.prepared === 'true'))) {
-      if (ready) {
+    const renderKey = JSON.stringify([Boolean(timeUi), job, connection.hasKey, connection.cloudMode, connection.reviewRelay.url, savedSettings.translationModel, savedSettings.sttModel, jobActionsInFlight.has(job.id), pendingDeletionId === job.id]);
+    if (old && (old.dataset.renderKey === renderKey || (!timeUi && ready && old.dataset.prepared === 'true'))) {
+      if (ready && !timeUi) {
         old.querySelector('h3').textContent = job.name;
-        old.querySelector('.job-state').lastChild.textContent = `${formatDuration(job.durationMs)} · ${Number(job.totalChunks) || 0}구간`;
+        old.querySelector('.job-meta-text').textContent = formatDuration(job.durationMs);
         old.querySelector('.prepared-summary').textContent = settingsSummary(job.settings || {});
         old.querySelector('.job-ready-note').textContent = jobTransmissionNotice(job);
         old.querySelector('.job-workload-detail').textContent = jobWorkloadDetail(job);
@@ -474,7 +534,8 @@ function renderJobs() {
     const durationMs = nonnegative(job.durationMs);
     const badge = el('span', ready ? '준비됨' : statusNames[job.status] || job.status, 'job-status-badge');
     badge.dataset.phase = ready ? 'ready' : job.status;
-    const meta = el('span', `${formatDuration(durationMs)} · ${total}구간`, 'job-meta-text');
+    const count = Number.isSafeInteger(job.cueCount) && job.cueCount >= 0 ? `자막 ${job.cueCount}개` : '자막 수 확인 중';
+    const meta = el('span', ready ? formatDuration(durationMs) : `${count} · ${formatDuration(durationMs)}`, 'job-meta-text');
     state.append(badge, meta);
     cardHeading.append(state);
     article.append(cardHeading);
@@ -487,7 +548,7 @@ function renderJobs() {
       const progressContext = el('div', undefined, 'job-progress-context');
       progressContext.append(el('span', measured ? '저장된 결과 기준' : '저장 완료 구간 기준'));
       const processedMs = nonnegative(detail.processedMs);
-      progressContext.append(el('p', typeof detail.processedMs === 'number' ? `처리 완료 ${formatDuration(processedMs)} / ${formatDuration(durationMs)}` : `${done} / ${total}구간 저장 완료`, 'job-processed-note hint'));
+      progressContext.append(el('p', typeof detail.processedMs === 'number' ? `처리 완료 ${formatDuration(processedMs)} / ${formatDuration(durationMs)}` : '저장된 결과를 확인하고 있습니다.', 'job-processed-note hint'));
       label.append(progressContext, el('strong', `${Number(percent.toFixed(1))}%`));
       article.append(label, progress);
     }
@@ -497,6 +558,7 @@ function renderJobs() {
       row('원본 언어', languageNames[settings.sourceLanguage] || settings.sourceLanguage || '자동 감지');
       row('번역 언어', settings.translate === false ? '번역 안 함' : languageNames[settings.targetLanguage] || settings.targetLanguage || '한국어');
     } else {
+      if (total) row('처리 구간', `${done} / ${total}`);
       if (detail.currentChunk) row('현재 구간', `${Math.min(total || detail.currentChunk, detail.currentChunk)} / ${total}`);
       if (typeof detail.transcribedChunks === 'number') row('저장 결과', `전사 ${detail.transcribedChunks} / ${total} · ${settings.translate === false ? '번역 안 함' : `번역 ${nonnegative(detail.translatedChunks)} / ${total}`}`);
       if (nonnegative(detail.batchTotal)) row('현재 번역', `${nonnegative(detail.batchCompleted)} / ${detail.batchTotal}묶음 저장`);
@@ -504,10 +566,15 @@ function renderJobs() {
       if (typeof detail.elapsedMs === 'number') row('경과 시간', formatDuration(detail.elapsedMs));
       row('마지막 저장', detail.lastSavedAt ? formatSavedAt(detail.lastSavedAt) : done ? '저장 시각 기록 없음' : '아직 저장된 결과 없음');
     }
-    row('음성 인식', settings._offlineModelId || settings.sttModel || DEFAULT_STT_MODEL);
-    row('번역 모델', settings.translate === false ? '번역 안 함' : settings.translationModel || '기존 작업 설정');
+    if (timeUi) {
+      if (!ready) row('번역 언어', settings.translate ? timeUi.language(settings.targetLanguage) : '번역 안 함');
+      if (paid) row('이용 시간', settings.released ? '반환 처리됨' : job.status === 'completed' ? '사용 완료' : '처리 중');
+    } else {
+      row('음성 인식', settings._offlineModelId || settings.sttModel || DEFAULT_STT_MODEL);
+      row('번역 모델', settings.translate === false ? '번역 안 함' : settings.translationModel || '기존 작업 설정');
+    }
     const inspection = el('details', undefined, 'job-inspection');
-    inspection.append(el('summary', ready ? '처리 설정 · 비용 안내' : '처리 상세'), details);
+    inspection.append(el('summary', ready && !timeUi ? '처리 설정 · 비용 안내' : '처리 상세'), details);
     inspection.open = Boolean(old?.querySelector('.job-inspection')?.open);
     if (job.stage && job.status === 'running') {
       const stage = el('p', undefined, 'job-live-stage hint');
@@ -520,18 +587,20 @@ function renderJobs() {
       stage.setAttribute('role', 'status');
       article.append(stage);
     }
-    if (ready) {
+    if (ready && !timeUi) {
       article.append(el('p', settingsSummary(settings), 'prepared-summary hint'));
       article.append(el('p', jobTransmissionNotice(job), 'job-ready-note'));
     }
-    if (ready || ['paused', 'error'].includes(job.status)) {
+    if (timeUi && !paid && job.status !== 'completed') {
+      article.append(el('p', '이전 버전에서 시작한 작업입니다. 저장된 자막은 확인하고 내보낼 수 있습니다. 새로 생성하려면 영상을 다시 선택하세요.', 'hint'));
+    } else if (!timeUi && (ready || ['paused', 'error'].includes(job.status))) {
       if (!ready) inspection.append(el('p', jobTransmissionNotice(job), 'job-ready-note'));
       inspection.append(el('p', jobWorkloadDetail(job), 'job-workload-detail hint'));
       const warning = el('p', jobDestinationWarning(job), 'job-destination-warning hint');
       warning.hidden = sameDestination;
       article.append(warning);
     }
-    if (!ready && ['paused', 'error'].includes(job.status)) inspection.append(el('p', '저장된 결과를 유지하고 남은 구간부터 이어갑니다.', 'hint'));
+    if ((!timeUi || (paid && !settings.released)) && !ready && ['paused', 'error'].includes(job.status)) inspection.append(el('p', '저장된 결과를 유지하고 남은 구간부터 이어갑니다.', 'hint'));
     if (job.error) article.append(el('p', job.error, 'job-error'));
     const actions = el('div', undefined, 'job-actions');
     const secondaryActions = el('div', undefined, 'job-secondary-actions');
@@ -545,30 +614,43 @@ function renderJobs() {
     }
     if (job.status === 'completed') {
       secondaryActions.append(actionIcon(button('SRT 저장', () => exportJob(job.id), jobActionsInFlight.has(job.id)), 'download'));
+      const more = el('details', undefined, 'job-more');
+      more.append(el('summary', '더보기'));
+      more.open = pendingDeletionId === job.id || Boolean(old?.querySelector('.job-more')?.open);
+      secondaryActions.append(more);
       if (pendingDeletionId === job.id) {
         const confirmation = el('p', '저장된 자막과 작업 기록을 삭제합니다. 원본 영상은 삭제하지 않습니다.', 'hint delete-warning');
-        secondaryActions.append(confirmation);
+        more.append(confirmation);
         const remove = button('삭제 확인', () => deleteCompletedJob(job.id), jobActionsInFlight.has(job.id));
-        remove.classList.add('danger'); secondaryActions.append(remove);
-        secondaryActions.append(button('취소', () => {
+        remove.classList.add('danger'); more.append(remove);
+        more.append(button('취소', () => {
           pendingDeletionId = '';
           renderJobs();
           focusJobAction(job.id, '기록 삭제');
         }));
       } else {
-        secondaryActions.append(button('기록 삭제', () => {
+        const request = button('기록 삭제', () => {
           pendingDeletionId = job.id;
           renderJobs();
           focusJobAction(job.id, '삭제 확인');
-        }));
+        });
+        request.classList.add('danger');
+        more.append(request);
       }
     }
-    if (['running', 'queued'].includes(job.status)) {
+    if ((!timeUi || paid) && ['running', 'queued'].includes(job.status)) {
       const pause = button('일시정지', () => runJobAction(job.id, async () => { await nativeCall('pause', { jobId: job.id }); await refresh(); }), jobActionsInFlight.has(job.id));
       pause.classList.add('primary');
       actions.append(actionIcon(pause, 'stop'));
     }
-    if (['paused', 'error'].includes(job.status)) {
+    if (timeUi && ['paused', 'error'].includes(job.status)) {
+      if (paid && !settings.released) {
+        actions.append(actionIcon(button('이어하기', () => runJobAction(job.id, () => timeUi.resume(job)), jobActionsInFlight.has(job.id)), 'play'));
+        actions.append(button('작업 취소', () => timeUi.cancel(job), jobActionsInFlight.has(job.id)));
+      } else if (ready) {
+        actions.append(button('영상 다시 선택', () => show('video')));
+      }
+    } else if (['paused', 'error'].includes(job.status)) {
       const translationOnly = job.settings?.transcriptionEngine === 'local' || !requiresCloud;
       const startLabel = ready ? '생성 시작' : translationOnly ? '번역만 다시 시도' : '이어하기';
       const start = button(startLabel, () => resumeJob(job.id), !canRun || jobActionsInFlight.has(job.id));
@@ -589,12 +671,14 @@ function renderJobs() {
     prioritizeJobAction(actions, job, ready);
     article.append(actions);
     if (job.status === 'completed') article.append(secondaryActions);
-    if (ready) article.append(preparationEditor(job));
-    article.append(inspection); nextNodes.push(article);
+    if (ready && !timeUi) article.append(preparationEditor(job));
+    if (job.status === 'completed') secondaryActions.insertBefore(inspection, secondaryActions.querySelector('.job-more'));
+    else article.append(inspection);
+    nextNodes.push(article);
   }
   for (const node of nextNodes) if (node.dataset.jobId) jobCards.set(node.dataset.jobId, node);
   for (const id of jobCards.keys()) if (!jobs.some((job) => job.id === id)) jobCards.delete(id);
-  const prepared = ordered.filter(isPrepared);
+  const prepared = timeUi ? [] : ordered.filter(isPrepared);
   if (!prepared.some((job) => job.id === preparedJobId)) preparedJobId = prepared[0]?.id || '';
   updateSelector($('preparedJobSelector'), prepared, preparedJobId);
   $('preparedJobLabel').hidden = prepared.length < 2;
@@ -605,7 +689,7 @@ function renderJobs() {
   jobsPage = Math.max(0, Math.min(jobsPage, pages - 1));
   const visibleJobs = matches.slice(jobsPage * JOBS_PAGE_SIZE, (jobsPage + 1) * JOBS_PAGE_SIZE);
   const visibleNodes = visibleJobs.map((job) => {
-    if (!isPrepared(job)) return jobCards.get(job.id);
+    if (timeUi || !isPrepared(job)) return jobCards.get(job.id);
     const summary = el('article', undefined, 'job prepared-link'); summary.dataset.jobId = job.id; summary.tabIndex = -1;
     const heading = el('div', undefined, 'job-card-heading');
     heading.append(jobVisualMark(job, true), el('h3', job.name));
@@ -640,6 +724,7 @@ function renderJobs() {
 }
 function syncJobsPagination() {
   const pages = Math.max(1, Math.ceil(jobsMatchCount / JOBS_PAGE_SIZE));
+  $('jobsPageInfo').closest('nav').hidden = pages <= 1;
   $('jobsPageInfo').textContent = `${jobsPage + 1} / ${pages} · ${jobsMatchCount}개`;
   $('prevJobs').disabled = jobsPage === 0;
   $('nextJobs').disabled = jobsPage >= pages - 1;
@@ -795,6 +880,7 @@ async function loadCurrentJob(jobId) {
     await flushSave();
     if (selection !== selectionRevision) return false;
     if (!loaded?.job) throw new Error('작업을 불러오지 못했습니다. 목록을 새로고침해 주세요.');
+    if (timeUi && !timeUi.owns(loaded.job)) return false;
     setLoadedJob(loaded);
     return true;
   } finally {
@@ -856,7 +942,7 @@ function renderResults() {
   const candidates = jobs.filter((job) => !isPrepared(job));
   renderResultQuickList(candidates);
   updateSelector($('resultJobSelector'), candidates, current?.id);
-  $('resultJobLabel').hidden = !candidates.length;
+  $('resultJobLabel').hidden = candidates.length < 2;
   $('resultEmpty').hidden = Boolean(current);
   $('resultContent').hidden = !current;
   const exportStatus = $('resultExportStatus');
@@ -869,21 +955,24 @@ function renderResults() {
     exportStatus.classList.remove('error-text');
     $('resultCueDetails').open = false;
   }
+  if (timeUi) timeUi.result(current, history.present, changingJob || refreshingResultId === current?.id);
   if (!current) {
     $('resultCueDetails').hidden = true;
     $('resultCuePreview').replaceChildren();
+    delete $('resultCuePreview').dataset.renderKey;
     return;
   }
   const loading = changingJob || refreshingResultId === current.id;
   $('resultName').textContent = current.name;
   $('resultStateBadge').textContent = statusNames[current.status] || current.status;
   $('resultStateBadge').dataset.state = current.status;
-  $('resultMeta').textContent = `${statusNames[current.status] || current.status} · 자막 ${history.present.length}개 · ${formatDuration(current.durationMs)}`;
-  $('resultStatus').textContent = loading ? '자막을 불러오는 중입니다…' : !history.present.length ? '아직 저장된 자막이 없습니다. 작업 화면에서 진행 상태를 확인해 주세요.' : !editable() ? '현재까지 저장된 부분 결과입니다. 생성이 완료되면 편집할 수 있습니다.' : '자막을 확인하고 편집하거나 파일로 저장하세요.';
+  $('resultMeta').textContent = `자막 ${history.present.length}개 · ${formatDuration(current.durationMs)}`;
+  $('resultStatus').textContent = loading ? '자막을 불러오는 중입니다…' : !history.present.length ? '아직 저장된 자막이 없습니다. 작업 화면에서 진행 상태를 확인해 주세요.' : !editable() ? '현재까지 저장된 부분 결과입니다. 생성이 완료되면 편집할 수 있습니다.' : '';
+  $('resultStatus').hidden = !$('resultStatus').textContent;
   const mediaStatus = $('resultMediaStatus');
   mediaStatus.dataset.state = loading ? 'checking' : current.uri ? 'linked' : 'missing';
   mediaStatus.textContent = loading ? '원본 영상 연결 상태를 확인하고 있습니다.' : current.uri
-    ? '원본 영상 정보가 연결되어 있습니다. 미리보기는 Android 플레이어에서 별도로 실행됩니다.'
+    ? '영상 미리보기는 Android 플레이어에서 열립니다.'
     : '연결된 원본 영상이 없어 미리보기를 사용할 수 없습니다. 자막 확인과 저장은 가능합니다.';
   $('resultPreview').disabled = !current.uri || loading;
   $('editResult').querySelector('[data-result-edit-label]').textContent = editable() ? '자막 편집' : '자막 보기';
@@ -924,6 +1013,16 @@ function setLoadedJob({ job, cues }) {
   $('saveStatus').textContent = '저장된 자막';
   $('saveStatus').classList.remove('error-text');
   $('retrySave').hidden = true;
+  const interrupted = interruptedEdits.get(job.id);
+  if (interrupted && interrupted.owner === job.settings?.accountId) {
+    history = interrupted.history;
+    page = interrupted.page;
+    selectedIndex = interrupted.selectedIndex;
+    revision = 1;
+    interruptedEdits.delete(job.id);
+    $('saveStatus').textContent = '이전 편집 내용을 복구했습니다. 저장해 주세요.';
+    $('retrySave').hidden = false;
+  }
   renderCues();
   renderResults();
 }
@@ -954,7 +1053,13 @@ async function flushSave() {
   saveFlight = request;
   try {
     await request;
+    const savedJob = jobs.find(job => job.id === jobId);
+    if (savedJob && savedJob.cueCount !== cues.length) {
+      savedJob.cueCount = cues.length;
+      renderJobs();
+    }
     if (current?.id === jobId) { savedRevision = savingRevision; $('saveStatus').textContent = '기기에 저장됨'; $('retrySave').hidden = true; $('saveStatus').classList.remove('error-text'); }
+    if (timeUi) void refresh();
   } catch (error) {
     $('saveStatus').textContent = `저장 실패 · 입력은 유지됩니다. 다시 저장한 뒤 이동·재생해 주세요. ${error.message}`;
     $('saveStatus').classList.add('error-text'); $('retrySave').hidden = false;
@@ -1282,6 +1387,7 @@ function syncFileGeneration({ relay, matches, locked, draftMode }) {
   syncFileDraft();
 }
 function syncConnection() {
+  if (timeUi) { syncFileDraft(); return; }
   const selected = readSettings();
   const checked = connection.keyCheck;
   const relay = connection.cloudMode === 'relay';
@@ -1494,7 +1600,9 @@ function assignFileDraft(next, keepChoices = false) {
     const mode = previous?.mode ?? fileGeneration.mode;
     const source = previous?.source ?? savedSettings.sourceLanguage;
     const target = previous?.target ?? savedSettings.targetLanguage;
-    draftOptions = {
+    if (timeUi) {
+      draftOptions = timeUi.draftOptions(previous);
+    } else draftOptions = {
       mode: ['local', 'personal'].includes(mode) ? mode : '',
       translation: previous?.translation === 'personal' || (localTranslationTrial && previous?.translation === 'local') ? previous.translation : 'none',
       source: Object.prototype.hasOwnProperty.call(languageNames, source) ? source : 'auto',
@@ -1571,6 +1679,12 @@ function syncFileDraft() {
     if (!busyNodes.has($(id))) $(id).disabled = draftActionBusy;
   }
   if (!fileDraft) return;
+  if (timeUi) {
+    $('fileDraftHeading').textContent = fileDraft.name;
+    $('fileDraftDuration').textContent = formatDuration(fileDraft.durationMs);
+    timeUi.draft(fileDraft, draftOptions, draftActionBusy);
+    return;
+  }
   const { mode, translation, source, target } = draftOptions;
   const { model } = fileGeneration;
   const cloudSpeech = mode === 'personal';
@@ -1685,7 +1799,44 @@ async function chooseDraftLocalModel() {
   await refresh();
   if (view === 'video' && fileDraft) $('fileDraftHeading').focus();
 }
+async function showPaidJob(jobId, navigation, notice, isError = false) {
+  jobsPage = 0;
+  jobsStatusFilter = 'all';
+  jobsSearchQuery = $('jobsSearch').value = '';
+  jobsSortMode = $('jobsSort').value = 'priority';
+  await refresh();
+  if (navigation !== navigationRevision) return;
+  jobsPage = Math.max(0, Math.floor(filteredJobsForList().findIndex(job => job.id === jobId) / JOBS_PAGE_SIZE));
+  renderJobs();
+  await show('jobs');
+  focusJob(jobId);
+  message(notice, isError);
+}
+
+async function submitTranslation({ jobId, updatedAt, requestId, targetLanguage, minutes, accountId }) {
+  if (current?.id !== jobId || !editable() || changingJob || refreshingResultId === jobId || dirty()) {
+    throw new Error('선택한 자막이 바뀌었습니다. 저장 후 다시 확인해 주세요.');
+  }
+  const navigation = navigationRevision;
+  const result = await nativeCall('timeTranslate', { jobId, updatedAt, requestId, targetLanguage, minutes, accountId });
+  if (!result?.jobId) throw new Error('번역 작업을 확인할 수 없습니다. 작업 목록을 새로고침해 주세요.');
+  await showPaidJob(result.jobId, navigation, '번역 작업을 시작했습니다. 원본 자막은 유지됩니다.');
+}
+
 async function submitFileDraft() {
+  if (timeUi) {
+    const id = fileDraft.id;
+    return timeUi.start(fileDraft, draftOptions, ({ minutes, accountId, settings }) => withDraftAction(async () => {
+      if (fileDraft?.id !== id || fileDraft.needsReselect) throw new Error('선택한 영상을 다시 확인해 주세요.');
+      const navigation = navigationRevision;
+      const result = await nativeCall('startFileDraft', { draftId: id, mode: 'paid', settings, minutes, accountId });
+      if (!result?.job?.id) throw new Error('작업 시작을 확인하지 못했습니다. 작업 목록을 새로고침해 주세요.');
+      if (fileDraft?.id === id) { draftRevision++; assignFileDraft(null); }
+      const failed = result.started === false || ['paused', 'error'].includes(result.job.status);
+      const notice = failed ? result.startError || '작업 상태를 확인하고 이어해 주세요.' : '자막 만들기를 시작했습니다.';
+      await showPaidJob(result.job.id, navigation, notice, failed);
+    }));
+  }
   await withDraftAction(async () => {
     const startedId = fileDraft.id;
     const navigation = navigationRevision;
@@ -1752,7 +1903,7 @@ for (const [code, label] of Object.entries(languageNames)) {
   if (code !== 'auto') $('draftTarget').add(optionFor(code, label));
 }
 $('fileDraft').addEventListener('change', (event) => {
-  if (!draftOptions || draftActionBusy) return;
+  if (timeUi || !draftOptions || draftActionBusy) return;
   const property = ({ draftLocal: 'mode', draftPersonal: 'mode', draftTranslation: 'translation', draftSource: 'source', draftTarget: 'target' })[event.target.id];
   if (!property) return;
   draftOptions[property] = event.target.value;
@@ -1851,12 +2002,12 @@ for (const [id, action] of Object.entries({
   redo: () => { if (!editable()) return; history = redoEdit(history); revision += 1; scheduleSave(); renderCues(); },
 })) $(id).addEventListener('click', (event) => { void run(event.currentTarget, action); });
 $('jobsSearch').addEventListener('input', () => { jobsSearchQuery = $('jobsSearch').value; jobsPage = 0; renderJobs(); });
-$('jobsStatusFilter').addEventListener('change', () => { jobsStatusFilter = $('jobsStatusFilter').value; jobsPage = 0; renderJobs(); });
 $('jobsQuickFilters').addEventListener('click', (event) => {
   const control = event.target.closest('button[data-job-filter]');
   if (!control) return;
-  $('jobsStatusFilter').value = control.dataset.jobFilter;
-  $('jobsStatusFilter').dispatchEvent(new Event('change', { bubbles: true }));
+  jobsStatusFilter = control.dataset.jobFilter;
+  jobsPage = 0;
+  renderJobs();
 });
 $('jobsSort').addEventListener('change', () => { jobsSortMode = $('jobsSort').value; jobsPage = 0; renderJobs(); });
 $('preparedJobSelector').addEventListener('change', () => { preparedJobId = $('preparedJobSelector').value; renderJobs(); focusJob(preparedJobId); });

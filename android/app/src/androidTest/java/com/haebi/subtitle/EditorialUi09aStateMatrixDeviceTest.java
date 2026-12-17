@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.view.View;
@@ -55,10 +56,9 @@ public final class EditorialUi09aStateMatrixDeviceTest {
         String label = (NativeDesignSystem.isDark(context) ? "dark" : "light") + "-font"
                 + Math.round(context.getResources().getConfiguration().fontScale * 100);
         List<String> inserted = new ArrayList<>();
-        Uri media = null;
-        try {
-            media = createTestVideo(context);
-            FileDraftShareChecks.verify(context, media);
+        Uri media = retainTestVideo(context);
+        try (AutoCloseable cleanup = () -> assertEquals("Remove the private QA copy", 1,
+                context.getContentResolver().delete(media, null, null))) {
             String attached;
             try (ActivityScenario<MainActivity> scene = ActivityScenario.launch(MainActivity.class)) {
                 AtomicReference<WebView> reference = new AtomicReference<>();
@@ -115,11 +115,20 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                 evaluate(web, "document.getElementById('prevJobs').click();true");
 
                 show(web, "navVideo", "videoView");
-                waitFor(web, "!document.getElementById('pickVideo').disabled && !document.getElementById('preparedJobsHeading').hidden");
+                waitFor(web, "document.body.classList.contains('time-enabled') && !document.getElementById('pickVideo').disabled");
+                assertEquals("Legacy unquoted jobs are not resubmitted", "true", evaluate(web,
+                        "document.getElementById('preparedJobsHeading').hidden && document.getElementById('preparedJobs').hidden"));
                 capture(context, "video-default-" + label, web);
-                evaluate(web, "document.querySelector('#preparedJobs .prepared-editor').open=true;document.getElementById('preparedJobs').scrollIntoView({block:'start'});true");
-                waitFor(web, "Boolean(document.querySelector('#preparedJobs .prepared-editor[open]'))");
-                capture(context, "video-prepared-" + label, web);
+                FileDraftMedia drafts = new FileDraftMedia(context);
+                FileDraft selected = drafts.select(media, false);
+                try {
+                    refresh(web);
+                    waitFor(web, "document.getElementById('timeEstimate').textContent.includes('1분') && "
+                            + "document.getElementById('timeSource').getClientRects().length > 0");
+                    evaluate(web, "document.getElementById('timeDraft').scrollIntoView({block:'center'});true");
+                    capture(context, "video-estimate-" + label, web);
+                } finally { drafts.clear(selected.id); }
+                refresh(web);
 
                 show(web, "navResults", "resultsView");
                 selectResult(web, attached, VIDEO);
@@ -165,18 +174,17 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                 capture(context, "editor-without-video-" + label, web);
 
                 show(web, "navSettings", "settingsView");
-                evaluate(web, "document.getElementById('apiSettings').open=false;true");
+                waitFor(web, "document.getElementById('timeAccount').getClientRects().length > 0");
+                assertEquals("true", evaluate(web, "document.getElementById('apiSettings').hidden && document.getElementById('fileGenerationSettings').hidden"));
                 capture(context, "settings-collapsed-" + label, web);
-                evaluate(web, "document.getElementById('apiSettings').open=true;true");
+                evaluate(web, "document.getElementById('timeDefaults').open=true;document.getElementById('timeDefaults').scrollIntoView({block:'center'});true");
                 capture(context, "settings-expanded-" + label, web);
-                evaluate(web, "document.getElementById('apiSettings').scrollIntoView({block:'start'});true");
-                capture(context, "settings-personal-form-" + label, web);
-                evaluate(web, "(()=>{const mode=document.getElementById('cloudMode');mode.value='relay';mode.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
-                waitFor(web, "Boolean(!document.getElementById('reviewRelaySettings').hidden && document.getElementById('reviewRelayCode').value==='')");
-                evaluate(web, "document.getElementById('apiSettings').scrollIntoView({block:'start'});true");
-                capture(context, "settings-relay-form-" + label, web);
-                // Do not save a connection, request model access, or trigger purchase.
-                evaluate(web, "document.getElementById('apiSettings').open=false;document.getElementById('privacySettings').open=true;document.getElementById('privacySettings').scrollIntoView({block:'start'});true");
+                evaluate(web, "document.getElementById('timeDefaults').open=false;document.getElementById('timeInfo').open=true;document.getElementById('timeInfo').scrollIntoView({block:'start'});true");
+                capture(context, "settings-time-policy-" + label, web);
+                evaluate(web, "document.getElementById('timeInfo').open=false;document.getElementById('timeManage').open=true;document.getElementById('timeManage').scrollIntoView({block:'start'});true");
+                capture(context, "settings-account-" + label, web);
+                // Do not log in, register credentials, use a paid API or trigger purchase.
+                evaluate(web, "document.getElementById('timeManage').open=false;document.getElementById('privacySettings').open=true;document.getElementById('privacySettings').scrollIntoView({block:'start'});true");
                 capture(context, "settings-subscriptions-" + label, web);
 
                 // Seed only a UI status; no service starts, no network or audio requests.
@@ -199,7 +207,7 @@ public final class EditorialUi09aStateMatrixDeviceTest {
             // Nested ActivityScenario launches can invalidate the original WebView instance.
             capturePreview(context, media, attached, label);
         } finally {
-            // Only remove our unique QA records and MediaStore video. Do not alter user data.
+            // Only remove this test's unique QA records.
             try (JobStore store = new JobStore(context)) {
                 for (String id : inserted) {
                     String[] args = {id};
@@ -209,7 +217,6 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                     store.getWritableDatabase().delete("jobs", "id=?", args);
                 }
             }
-            if (media != null) context.getContentResolver().delete(media, null, null);
         }
     }
 
@@ -231,18 +238,46 @@ public final class EditorialUi09aStateMatrixDeviceTest {
         return output;
     }
 
-    private static Uri createTestVideo(Context context) throws Exception {
-        ContentResolver resolver = context.getContentResolver();
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.MediaColumns.DISPLAY_NAME, "ui09a-test-video-" + System.nanoTime() + ".mp4");
-        values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/SubtitleUi09a");
-        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-        Uri result = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
-        assertNotNull("QA video must be written as a real content:// media item", result);
-        try {
+    // Exercise the same private-copy path as a temporary picker grant. The published
+    // test source is gone before either player opens, including after Activity recreation.
+    private static Uri retainTestVideo(Context context) throws Exception {
+        FileDraftMedia drafts = new FileDraftMedia(context);
+        try (TestVideo video = new TestVideo(context)) {
+            video.publish(context);
+            FileDraftShareChecks.verify(context, video.uri);
+            FileDraft selected = drafts.select(video.uri, false);
+            try {
+                FileDraft copy = drafts.copy(selected, new CancellationSignal(), percent -> {});
+                Uri retained = Uri.parse(copy.uri);
+                assertEquals(context.getPackageName() + ".draft-media", retained.getAuthority());
+                assertTrue(copy.durable && drafts.readable(copy));
+                assertEquals(selected.durationMs, copy.durationMs);
+                return retained;
+            } finally {
+                drafts.clear(selected.id);
+            }
+        }
+    }
+
+    private static final class TestVideo implements AutoCloseable {
+        private final ContentResolver resolver;
+        final Uri uri;
+
+        TestVideo(Context context) {
+            resolver = context.getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, "ui09a-test-video-" + System.nanoTime() + ".mp4");
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/SubtitleUi09a");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            // Use the writable volume, and keep the exact item returned by our own insert.
+            uri = resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+            assertNotNull("QA video must be written as a real content:// media item", uri);
+        }
+
+        void publish(Context context) throws Exception {
             try (InputStream source = InstrumentationRegistry.getInstrumentation().getContext().getAssets().open("ui09a-video.mp4");
-                 OutputStream destination = resolver.openOutputStream(result)) {
+                 OutputStream destination = resolver.openOutputStream(uri)) {
                 assertNotNull(destination);
                 byte[] buffer = new byte[8192];
                 int read;
@@ -250,17 +285,19 @@ public final class EditorialUi09aStateMatrixDeviceTest {
             }
             ContentValues published = new ContentValues();
             published.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            assertEquals(1, resolver.update(result, published, null, null));
+            assertEquals(1, resolver.update(uri, published, null, null));
             try (MediaMetadataRetriever probe = new MediaMetadataRetriever()) {
-                probe.setDataSource(context, result);
+                probe.setDataSource(context, uri);
                 String duration = probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
                 assertNotNull("Real playable fixture duration", duration);
                 assertTrue("Video must cover 27 timed cues", Long.parseLong(duration) >= 36000);
+                assertTrue("Video estimate requires an audio track on the imported MediaStore item",
+                        "yes".equalsIgnoreCase(probe.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)));
             }
-            return result;
-        } catch (Exception error) {
-            resolver.delete(result, null, null);
-            throw error;
+        }
+
+        @Override public void close() {
+            assertEquals("Remove only the video inserted by this test", 1, resolver.delete(uri, null, null));
         }
     }
 
@@ -327,6 +364,9 @@ public final class EditorialUi09aStateMatrixDeviceTest {
                     PlayerView playerView = findPlayerView(activity.findViewById(android.R.id.content));
                     if (playerView == null || playerView.getPlayer() == null) return;
                     Player player = playerView.getPlayer();
+                    if (player.getPlayerError() != null) {
+                        fail("Media3 could not open the retained QA video: " + player.getPlayerError().getErrorCodeName());
+                    }
                     if (player.getPlaybackState() == Player.STATE_READY && player.getDuration() >= 36000L) {
                         player.pause();
                         player.seekTo(1000L);
