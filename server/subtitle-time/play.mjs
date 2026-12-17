@@ -1,0 +1,154 @@
+import { check, fields, productMinutes, sha256, TimeError } from './policy.mjs';
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const PURCHASES = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.haebi.subtitle/purchases/';
+const CONSUMED = 'CONSUMPTION_STATE_CONSUMED';
+const UNCONSUMED = 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED';
+
+export function googleAccount(client, audience) {
+  check(typeof audience === 'string' && audience.length > 0, 'UNAVAILABLE', 503);
+  return async idToken => {
+    try {
+      const ticket = await client.verifyIdToken({ idToken, audience });
+      const payload = ticket.getPayload();
+      check(payload?.aud === audience && ['accounts.google.com', 'https://accounts.google.com'].includes(payload.iss));
+      check(Number.isInteger(payload.exp) && payload.exp * 1000 > Date.now());
+      check(typeof payload.sub === 'string' && payload.sub.length > 0 && payload.sub.length <= 255);
+      return sha256(payload.sub);
+    } catch {
+      throw new TimeError('AUTH_REQUIRED', 401);
+    }
+  };
+}
+
+export function googlePlay(auth) {
+  async function request(path, method = 'GET') {
+    try {
+      const { data } = await auth.request({
+        url: PURCHASES + path, method, timeout: 8000, retry: false, maxRedirects: 0,
+      });
+      return data;
+    } catch {
+      throw new TimeError('UNAVAILABLE', 503);
+    }
+  }
+  return {
+    read: token => request('productsv2/tokens/' + encodeURIComponent(token)),
+    consume: (product, token) => request('products/' + encodeURIComponent(product) + '/tokens/' +
+      encodeURIComponent(token) + ':consume', 'POST'),
+    voided: (start, end, page) => {
+      const params = new URLSearchParams({
+        startTime: String(start), endTime: String(end), type: '0', maxResults: '1000',
+        includeQuantityBasedPartialRefund: 'true',
+      });
+      if (page) params.set('token', page);
+      return request('voidedpurchases?' + params);
+    },
+  };
+}
+
+function verify(value, owner, product, allowTest) {
+  check(value?.obfuscatedExternalAccountId === owner, 'ACCOUNT_MISMATCH', 403);
+  const items = value.productLineItem;
+  check(Array.isArray(items) && items.length === 1 && items[0]?.productId === product, 'PRODUCT_MISMATCH');
+  check(allowTest || value.testPurchaseContext == null, 'PRODUCT_MISMATCH');
+  const state = value.purchaseStateContext?.purchaseState;
+  check(state !== 'PENDING', 'PENDING', 409);
+  check(state !== 'CANCELLED', 'REVOKED', 409);
+  check(state === 'PURCHASED', 'UNAVAILABLE', 503);
+  const offer = items[0].productOfferDetails;
+  check(offer?.quantity === 1 && !offer.rentOfferDetails, 'PRODUCT_MISMATCH');
+  check(offer.refundableQuantity !== 0, 'REVOKED', 409);
+  check([CONSUMED, UNCONSUMED].includes(offer.consumptionState), 'UNAVAILABLE', 503);
+  return offer.consumptionState;
+}
+
+export class Billing {
+  constructor(ledger, play, { allowTest = false } = {}) {
+    this.ledger = ledger;
+    this.play = play;
+    this.allowTest = allowTest;
+    this.inflight = new Map();
+  }
+
+  async purchase(owner, input) {
+    fields(input, ['productId', 'purchaseToken']);
+    const { productId, purchaseToken } = input;
+    productMinutes(productId);
+    check(typeof purchaseToken === 'string' && /^[a-zA-Z0-9._~:+=/-]{8,4096}$/.test(purchaseToken));
+    const key = sha256(purchaseToken);
+    const running = this.inflight.get(key);
+    if (running) {
+      check(running.owner === owner, 'ACCOUNT_MISMATCH', 403);
+      check(running.productId === productId, 'PRODUCT_MISMATCH');
+      return running.result;
+    }
+    const result = this.claim(owner, productId, purchaseToken);
+    this.inflight.set(key, { owner, productId, result });
+    try { return await result; }
+    finally { this.inflight.delete(key); }
+  }
+
+  async claim(owner, product, token) {
+    const existing = this.ledger.purchase(owner, product, token);
+    if (existing?.token === null) return this.ledger.account(owner);
+    let consumption;
+    try {
+      consumption = verify(await this.play.read(token), owner, product, this.allowTest);
+    } catch (error) {
+      if (existing && error.code === 'REVOKED') this.ledger.revoke(token);
+      throw error;
+    }
+    // Never import a consumed purchase into a fresh ledger. After a lost consume
+    // response an existing encrypted receipt allows precisely this recovery.
+    check(existing || consumption === UNCONSUMED, 'CONFLICT', 409);
+    this.ledger.grant(owner, product, token);
+    if (consumption === UNCONSUMED) {
+      try { await this.play.consume(product, token); }
+      catch {
+        // Grant and durable retry record are already committed. No second credit.
+        return this.ledger.account(owner);
+      }
+    }
+    this.ledger.consumed(token);
+    return this.ledger.account(owner);
+  }
+
+  ready() {
+    const synced = Number(this.ledger.meta('voidCursor'));
+    return synced > 0 && this.ledger.now() - synced < 60 * MINUTE;
+  }
+
+  async reconcile() {
+    const until = this.ledger.now();
+    const cursor = Number(this.ledger.meta('voidCursor') || 0);
+    // Google's voided purchase feed is limited to 30 days. A longer gap
+    // requires operator review, not an automatic reset of the high-water mark.
+    check(!cursor || (cursor <= until && until - cursor < 29 * DAY), 'UNAVAILABLE', 503);
+    const since = cursor ? cursor - 5 * MINUTE : until - 29 * DAY;
+    let page;
+    const seen = new Set();
+    do {
+      const response = await this.play.voided(since, until, page);
+      check(response && Array.isArray(response.voidedPurchases ?? []), 'UNAVAILABLE', 503);
+      for (const item of response.voidedPurchases ?? []) {
+        check(typeof item.purchaseToken === 'string' && item.purchaseToken, 'UNAVAILABLE', 503);
+        this.ledger.revoke(item.purchaseToken);
+      }
+      page = response.tokenPagination?.nextPageToken;
+      check(!page || (typeof page === 'string' && !seen.has(page)), 'UNAVAILABLE', 503);
+      seen.add(page);
+    } while (page);
+    this.ledger.setMeta('voidCursor', until);
+
+    for (const row of this.ledger.pending()) {
+      try {
+        await this.purchase(row.owner, { productId: row.product, purchaseToken: row.token });
+      } catch (error) {
+        // A pending receipt remains encrypted for a later retry. Do not log SDK errors or tokens.
+        if (!(error instanceof TimeError)) throw error;
+      }
+    }
+  }
+}
