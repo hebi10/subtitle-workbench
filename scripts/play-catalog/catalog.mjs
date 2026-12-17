@@ -84,18 +84,29 @@ export async function catalog(args, { token, request = fetch } = {}) {
   requireValue(typeof token === 'string' && token.length && !/\s/.test(token), 'AUTH_REQUIRED');
 
   async function send(path, body) {
+    const stage = !body ? 'LIST' : path.startsWith('pricing:') ? 'REGIONS' : 'DRAFTS';
     try {
       const response = await request(base + path, {
-        method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: body && JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(30_000),
+        method: body ? 'POST' : 'GET',
+        headers: { Authorization: 'Bearer ' + token, Accept: 'application/json', 'Accept-Encoding': 'identity',
+          ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'error', signal: AbortSignal.timeout(30_000),
       });
-      requireValue(response.ok, 'PLAY_HTTP_' + Number(response.status));
-      const data = await response.json();
+      requireValue(response.ok, stage + '_PLAY_HTTP_' + Number(response.status));
+      const raw = await response.text();
+      requireValue(raw.trim().length, stage + '_EMPTY_HTTP_' + Number(response.status));
+      let data;
+      try { data = JSON.parse(raw); }
+      catch { throw new CatalogError(stage + '_NON_JSON_HTTP_' + Number(response.status)); }
       requireValue(data && typeof data === 'object' && !Array.isArray(data) && !data.error);
       return data;
     } catch (error) {
       if (error instanceof CatalogError) throw error;
-      throw new CatalogError('PLAY_REQUEST_FAILED');
+      const code = error?.cause?.code;
+      const failure = ['ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT',
+        'UND_ERR_SOCKET', 'UND_ERR_HEADERS_OVERFLOW', 'CERT_HAS_EXPIRED'].includes(code) ? code :
+        error?.name === 'TimeoutError' ? 'TIMEOUT' : 'PLAY_REQUEST_FAILED';
+      throw new CatalogError(stage + '_' + failure);
     }
   }
 
