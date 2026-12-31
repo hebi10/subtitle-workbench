@@ -5,6 +5,7 @@ const MIN_CHARGE = 30;
 const MAX_CHARGE = 180;
 const STEP = 10;
 const MAX_DURATION_MS = 180 * 60_000;
+const PENDING_PAYMENT = '결제 승인 대기 중입니다. 다시 결제하지 마세요. 승인 후 잔액을 다시 확인해 주세요.';
 const eventLabels = {
   credit: '충전', hold: '사용 예약', spend: '사용', release: '예약 해제',
   refund: '환불', adjustment: '조정',
@@ -128,7 +129,7 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
 
   function accountNote() {
     if (account.configured === false) return account.message || '이용 시간 서비스 준비 중입니다. 기존 자막은 계속 사용할 수 있습니다.';
-    if (account.pending) return account.message || '결제를 확인하고 있습니다. 승인 후 남은 시간을 다시 확인하세요.';
+    if (account.pending) return [account.message, PENDING_PAYMENT].filter(Boolean).join(' ');
     if (account.busy || busy) return '처리 중입니다. 잠시 기다려 주세요.';
     if (balanceFailed) return '잔액을 확인하지 못했습니다. 다시 조회해 주세요.';
     if (account.message) return account.message;
@@ -178,7 +179,7 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
     $('timeClearKey').disabled = locked() || running;
     $('timeClearModels').disabled = $('timeClearRelay').disabled = locked() || running;
     $('timeEntry').disabled = busy;
-    $('timeTopUp').disabled = busy;
+    $('timeTopUp').disabled = busy || Boolean(account.pending);
     history();
   }
 
@@ -332,6 +333,8 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
     text('timeAfter', deficit === null ? '조회 필요' : Math.abs(deficit) + '분');
     text('timeTransfer', quote.transfer);
     if (!ready() || before === null) return null;
+    if (deficit > 0 && account.pending)
+      return { label: '결제 확인 중', disabled: true, retry: true };
     if (account.salesEnabled === false)
       return { label: '점검 중', note: accountNote(), disabled: true, retry: true };
     return deficit > 0
@@ -371,7 +374,7 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
     if (account.salesEnabled === false)
       return { label: '점검 중', note: accountNote(), disabled: true, retry: true };
     if (account.pending || account.busy || !price || purchase) {
-      const note = account.pending ? 'Google Play 결제 승인 후 다시 확인하세요.'
+      const note = account.pending ? PENDING_PAYMENT
         : purchase ? '승인과 충전 여부를 확인한 뒤 다시 시도해 주세요.' : 'Google Play 가격을 확인하지 못했습니다.';
       return { label: account.pending || purchase ? '결제 확인 중' : '가격 확인 필요', note, disabled: true, retry: true };
     }
@@ -423,7 +426,7 @@ export function createTimeUi({ nativeCall, refresh, message, renderPlayUpdate, f
     text('timeConfirm', unavailable ? '서비스 준비 중' : action.label);
     if (action.done) $('timeReturn').hidden = true;
     const status = panel === 'confirm' ? action.note : accountNote() || action.note || '';
-    text('timeDialogStatus', error || status);
+    text('timeDialogStatus', error && account.pending && panel === 'purchase' ? error + ' ' + PENDING_PAYMENT : error || status);
     $('timeDialogStatus').classList.toggle('error-text', Boolean(error));
   }
 
