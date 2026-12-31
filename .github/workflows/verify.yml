@@ -61,6 +61,8 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Product and certificate guards with simulated Play responses
+        run: node --test scripts/play-catalog/test/*.test.mjs
       - name: Play release automation unit tests
         run: python3 -m unittest discover -s scripts/release/tests -v
       - name: Install Playwright for WebView UI regressions

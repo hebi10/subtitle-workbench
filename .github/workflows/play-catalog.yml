@@ -16,6 +16,15 @@ on:
           - check-signing
           - create-drafts
           - activate-all
+      signing_version:
+        description: Version code to inspect on Play (required for check-signing only)
+        type: string
+        required: false
+      signing_purpose:
+        description: Select a reference certificate or check a specific deployed version against that reference
+        type: choice
+        options: [reference, deployed]
+        default: deployed
       approve_drafts:
         description: Authorize creation of missing drafts without activation
         type: boolean
@@ -45,6 +54,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,6 +72,17 @@ jobs:
           set -euo pipefail
           [[ "$EXPECTED" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$EXPECTED" ]]
+      - name: Require a concrete signing version before authentication
+        if: inputs.operation == 'check-signing'
+        env:
+          VERSION: ${{ inputs.signing_version }}
+        run: '[[ "$VERSION" =~ ^[1-9][0-9]{0,9}$ && "$VERSION" -le 2100000000 ]]'
+      - name: Require payment and CI evidence before activation authentication
+        if: inputs.operation == 'activate-all'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KR_ACTIVATION_EVIDENCE: ${{ vars.KR_ACTIVATION_EVIDENCE }}
+        run: node --input-type=module -e "import {currentProof} from './scripts/play-catalog/activation.mjs'; if (!currentProof()) process.exit(1)"
       - name: Authenticate only for the selected catalog operation
         id: auth
         uses: google-github-actions/auth@v3
@@ -76,19 +97,32 @@ jobs:
         if: inputs.operation == 'check-signing'
         env:
           PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
-        run: node scripts/play-catalog/signing.mjs > "$RUNNER_TEMP/signing.json"
-      - name: Retain only the two public certificate fingerprints
+          VERSION: ${{ inputs.signing_version }}
+          PURPOSE: ${{ inputs.signing_purpose }}
+          PLAY_SIGNING_SHA256: ${{ vars.PLAY_SIGNING_SHA256 }}
+        run: node scripts/play-catalog/signing.mjs "$VERSION" "$PURPOSE" > "$RUNNER_TEMP/signing-$VERSION.json"
+      - name: Retain verified package, version and public certificate fingerprints
         if: inputs.operation == 'check-signing'
         uses: actions/upload-artifact@v4
         with:
-          name: subtitle-signing-32
-          path: ${{ runner.temp }}/signing.json
+          name: subtitle-signing-${{ inputs.signing_version }}-${{ inputs.signing_purpose }}
+          path: ${{ runner.temp }}/signing-${{ inputs.signing_version }}.json
           retention-days: 1
           if-no-files-found: error
       - name: Verify product state and KR prices
         if: inputs.operation != 'check-signing'
         env:
+          GH_TOKEN: ${{ github.token }}
+          KR_ACTIVATION_EVIDENCE: ${{ vars.KR_ACTIVATION_EVIDENCE }}
           OPERATION: ${{ inputs.operation }}
           APPROVE_KR_ACTIVATION: ${{ inputs.approve_kr_activation }}
           PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: node scripts/play-catalog/catalog.mjs "$OPERATION"
+      - name: Preserve minimal product evidence
+        if: always() && inputs.operation != 'check-signing'
+        uses: actions/upload-artifact@v4
+        with:
+          name: subtitle-catalog-${{ github.run_id }}
+          path: ${{ runner.temp }}/subtitle-products-*.json
+          retention-days: 14
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}

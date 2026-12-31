@@ -1,0 +1,11 @@
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    app.tasks.register('resolveReleaseArtifacts') {
+        doLast {
+            ['releaseRuntimeClasspath', 'releaseCompileClasspath'].each { name ->
+                def files = app.configurations.getByName(name).resolve()
+                if (files.isEmpty()) throw new GradleException("Missing dependencies for " + name)
+            }
+        }
+    }
+}

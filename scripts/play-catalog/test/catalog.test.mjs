@@ -234,6 +234,10 @@ test('activation requires independent approval and exactly sixteen matching draf
   await assert.rejects(activate(), /ACTIVATION_NOT_APPROVED/);
   assert.equal(play.calls.length, 0);
   play.approved = true;
+  const callsBeforeProof = play.calls.length;
+  await assert.rejects(catalog(['activate-all'], play), /ACTIVATION_EVIDENCE_REQUIRED/);
+  assert.equal(play.calls.length, callsBeforeProof);
+  play.proof = () => true;
   await assert.rejects(activate(), /EXPECTED_16_DRAFTS/);
   await catalog(['create-drafts'], play);
   play.calls.length = 0;
@@ -248,7 +252,11 @@ test('activation requires independent approval and exactly sixteen matching draf
   await assert.rejects(activate(), /CATALOG_CONFLICT/);
   price.units = '1500';
   assert.equal(play.calls.filter(c => c.method === 'POST').length, 0);
+  const snapshots = {};
+  play.save = (stage, rows) => { snapshots[stage] = rows; };
   assert.ok((await activate()).products.every(row => row.state === 'ACTIVE'));
+  assert.ok(snapshots.before.every(row => row.state === 'DRAFT' && row.country === 'KR'));
+  assert.ok(snapshots.after.every(row => row.state === 'ACTIVE' && row.currency === 'KRW'));
   await assert.rejects(activate(), /EXPECTED_16_DRAFTS/);
   const writes = play.calls.filter(c => c.method === 'POST');
   assert.equal(writes.length, 1);
@@ -263,6 +271,10 @@ test('do not retry activation after an ambiguous response or an incomplete readb
   const play = fixture();
   await catalog(['create-drafts'], play);
   play.approved = true;
+  const callsBeforeProof = play.calls.length;
+  await assert.rejects(catalog(['activate-all'], play), /ACTIVATION_EVIDENCE_REQUIRED/);
+  assert.equal(play.calls.length, callsBeforeProof);
+  play.proof = () => true;
   play.afterWrite = () => { play.products[0].purchaseOptions[0].state = 'DRAFT'; };
   await assert.rejects(catalog(['activate-all'], play), /ACTIVATION_VERIFICATION_FAILED/);
   assert.equal(play.calls.filter(c => c.path === publish).length, 1);

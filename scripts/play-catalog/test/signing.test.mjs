@@ -13,6 +13,7 @@ const stdout = [
 
 function fixture() {
   const play = {
+    async inspect() { return {stdout: "package: name='com.haebi.subtitle' versionCode='32'"}; },
     token: 'fixture', temp: '/runner/_temp', sdk: '/sdk', calls: [], writes: [], commands: [],
     groups: [{
       certificateSha256Hash: hash.toUpperCase(),
@@ -38,9 +39,10 @@ function fixture() {
   return play;
 }
 
-test('only the fixed release and one base master are read, only verified fingerprints are returned', async () => {
+test('only the requested release and one base master are read, only verified fingerprints are returned', async () => {
   const play = fixture();
-  assert.deepEqual(await signing([], play), {
+  assert.deepEqual(await signing(['32','reference'], play), {
+    packageName:'com.haebi.subtitle', versionCode:32, purpose:'reference',
     sha1: 'EF:'.repeat(19) + 'EF', sha256: 'AB:'.repeat(31) + 'AB',
   });
   assert.deepEqual(play.calls.map(c => c.url), [endpoint, endpoint + '/downloads/base-id%3D:download?alt=media']);
@@ -69,7 +71,7 @@ const primary = pair('V3.0 Signer:', hash, 'ef'.repeat(20));
 const range = ': (minSdkVersion=37, maxSdkVersion=2147483647)';
 const classical = pair('V3.2 Hybrid Classical Signer' + range, '34'.repeat(32), '56'.repeat(20));
 const pqc = pair('V3.2 Hybrid PQC Signer' + range, '78'.repeat(32), '90'.repeat(20));
-const verified = text => signing([], { ...fixture(), run: async () => ({ stdout: text }) });
+const verified = text => signing(['32','reference'], { ...fixture(), run: async () => ({ stdout: text }) });
 
 test('Android 17 certificate labels keep the Play-matched base signer and ignore source stamps', async () => {
   const expected = await verified(stdout);
@@ -98,16 +100,16 @@ test('universal is the fallback, and a binary certificate hash also has to match
   const play = fixture();
   play.groups[0].generatedSplitApks.pop();
   play.groups[0].certificateSha256Hash = Buffer.from(hash, 'hex').toString('base64');
-  assert.equal((await signing([], play)).sha256, 'AB:'.repeat(31) + 'AB');
+  assert.equal((await signing(['32','reference'], play)).sha256, 'AB:'.repeat(31) + 'AB');
   assert.deepEqual(play.calls.map(c => c.url), [endpoint, endpoint + '/downloads/universal:download?alt=media']);
 });
 
 test('invalid runner settings, credentials and CLI arguments stop before Play access', async () => {
   const play = fixture();
   await assert.rejects(signing(['31'], play), /INVALID_ARGUMENTS/);
-  await assert.rejects(signing([], { ...play, token: '' }), /AUTH_REQUIRED/);
-  await assert.rejects(signing([], { ...play, temp: '../elsewhere' }), /RUNNER_REQUIRED/);
-  await assert.rejects(signing([], { ...play, list: async () => [] }), /NO_APKSIGNER/);
+  await assert.rejects(signing(['32','reference'], { ...play, token: '' }), /AUTH_REQUIRED/);
+  await assert.rejects(signing(['32','reference'], { ...play, temp: '../elsewhere' }), /RUNNER_REQUIRED/);
+  await assert.rejects(signing(['32','reference'], { ...play, list: async () => [] }), /NO_APKSIGNER/);
   assert.equal(play.calls.length, 0);
 });
 
@@ -120,7 +122,7 @@ test('missing or multiple signing keys, invalid hashes and non-master splits can
   ]) {
     const play = fixture();
     play.groups = groups;
-    await assert.rejects(signing([], play), { message: /^LIST_(SIGNING_KEY|CERTIFICATE|NO_APK)$/ });
+    await assert.rejects(signing(['32','reference'], play), { message: /^LIST_(SIGNING_KEY|CERTIFICATE|NO_APK)$/ });
     assert.equal(play.calls.length, 1);
     assert.equal(play.writes.length, 0);
   }
@@ -142,7 +144,21 @@ test('HTTP, write and verification failures expose only stage codes', async () =
     [{ run: async () => ({ stdout: stdout + '\n' + stdout }) }, 'SIGNER_INVALID'],
     [{ run: async () => ({ stdout: 'private' }) }, 'SIGNER_INVALID'],
   ]) {
-    await assert.rejects(signing([], { ...play, ...overrides }), { message });
+    await assert.rejects(signing(['32','reference'], { ...play, ...overrides }), { message });
   }
   assert.equal(play.commands.length, 0);
+});
+
+test('separate deployed version, manifest and trusted reference', async () => {
+  const play = fixture();
+  const config = {...play, reference:hash,
+    request: async (url, opts) => play.request(url.replace('/33','/32'), opts),
+    inspect: async () => ({stdout:"package: name='com.haebi.subtitle' versionCode='33'"})};
+  const result = await signing(['33','deployed'], config);
+  assert.equal(result.versionCode,33);
+  assert.match(play.writes[0].path,/subtitle-play-33.apk$/);
+  await assert.rejects(signing(['33','deployed'],{...config,reference:'00'.repeat(32)}), /REFERENCE_MISMATCH/);
+  await assert.rejects(signing(['33','deployed'],{...config,inspect:play.inspect}), /MANIFEST_MISMATCH/);
+  await assert.rejects(signing(['33','deployed'],play), /REFERENCE_REQUIRED/);
+  await assert.rejects(signing([],play), /INVALID_ARGUMENTS/);
 });

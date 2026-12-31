@@ -204,6 +204,26 @@ jobs:
           SW_BILLING_VERIFIER_URL: ${{ vars.SW_BILLING_VERIFIER_URL }}
           SW_BILLING_CLOUD_PROJECT: ${{ vars.SW_BILLING_CLOUD_PROJECT }}
         run: python3 scripts/release/preflight.py monetization
+      - name: Install SDK 36
+        if: needs.source.outputs.mode == 'build' || needs.source.outputs.mode == 'deploy'
+        shell: bash
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          "$SDKMANAGER" --install 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Restore release dependencies on approved main only
+        if: (needs.source.outputs.mode == 'build' || needs.source.outputs.mode == 'deploy') && github.ref == 'refs/heads/main'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: subtitle-main-deps-${{ runner.os }}-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle/*.toml') }}
+      - name: Resolve release dependencies without signing or Play credentials
+        if: needs.source.outputs.mode == 'build' || needs.source.outputs.mode == 'deploy'
+        working-directory: android
+        timeout-minutes: 12
+        run: python3 ../scripts/release/warm_dependencies.py
       - name: Verify original upload key and prepare private signing file
         if: needs.source.outputs.mode == 'build' || needs.source.outputs.mode == 'deploy'
         env:
@@ -254,13 +274,6 @@ jobs:
         env:
           PLAY_ACCESS_TOKEN: ${{ steps.wif.outputs.access_token || steps.json.outputs.access_token }}
         run: python3 scripts/release/publisher.py --report output/play-allocation.json allocate
-      - name: Install SDK 36
-        if: needs.source.outputs.mode == 'build' || needs.source.outputs.mode == 'deploy'
-        shell: bash
-        run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
-          test -n "$SDKMANAGER"
-          "$SDKMANAGER" --install 'platforms;android-36' 'build-tools;35.0.0'
       - name: Build signed release with the allocated versionCode
         if: needs.source.outputs.mode == 'build' || needs.source.outputs.mode == 'deploy'
         working-directory: android
