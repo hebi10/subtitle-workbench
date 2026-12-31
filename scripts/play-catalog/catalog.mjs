@@ -1,5 +1,8 @@
 // Node 24. With no arguments, print the planned catalog without accessing Google Play.
 // Use the protected, manually dispatched workflow for any Play operation.
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { currentProof } from './activation.mjs';
 import { pathToFileURL } from 'node:url';
 
 const packageName = 'com.haebi.subtitle';
@@ -87,12 +90,18 @@ async function inventory(send) {
   return products.map(item => ({ ...item, state: compare(item, rows.get(item.productId)) }));
 }
 
-export async function catalog(args, { token, request = fetch, approved = false } = {}) {
+export async function catalog(args, { token, request = fetch, approved = false, proof = () => false, save = async () => {} } = {}) {
   if (!args.length) return { mode: 'preview', products: structuredClone(products) };
   const [mode] = args;
   requireValue(args.length === 1 && ['check', 'create-drafts', 'activate-all'].includes(mode), 'INVALID_OPERATION');
   requireValue(mode !== 'activate-all' || approved === true, 'ACTIVATION_NOT_APPROVED');
   requireValue(typeof token === 'string' && token.length && !/\s/.test(token), 'AUTH_REQUIRED');
+
+  if (mode === 'activate-all') requireValue(await proof() === true, 'ACTIVATION_EVIDENCE_REQUIRED');
+  async function snapshot(stage, rows) {
+    await save(stage, rows.map(({productId, won, state}) => ({productId, state,
+      ...(state === 'MISSING' || state === 'CONFLICT' ? {} : {country:'KR',currency:'KRW',won})})));
+  }
 
   async function send(path, body) {
     const item = !body && itemPaths.has(path);
@@ -127,6 +136,7 @@ export async function catalog(args, { token, request = fetch, approved = false }
   }
 
   const before = await inventory(send);
+  await snapshot('before', before);
   if (mode === 'check') return { mode, products: before };
   requireValue(before.every(row => row.state !== 'CONFLICT'), 'CATALOG_CONFLICT');
   if (mode === 'activate-all') {
@@ -137,8 +147,10 @@ export async function catalog(args, { token, request = fetch, approved = false }
     }));
     const verified = await inventory(send);
     requireValue(verified.every(row => row.state === 'DRAFT'), 'CATALOG_CHANGED');
+    requireValue(await proof() === true, 'ACTIVATION_EVIDENCE_REQUIRED');
     const result = await send('oneTimeProducts/-/purchaseOptions:batchUpdateStates', { requests });
     const after = await inventory(send);
+    await snapshot('after', after);
     requireValue(Array.isArray(result.oneTimeProducts) && result.oneTimeProducts.length === 16 &&
       after.every((row, i) => row.state === 'ACTIVE' && result.oneTimeProducts[i]?.productId === row.productId),
       'ACTIVATION_VERIFICATION_FAILED');
@@ -161,6 +173,7 @@ export async function catalog(args, { token, request = fetch, approved = false }
   requireValue(fresh.every((row, i) => row.state === before[i].state), 'CATALOG_CHANGED');
   const result = await send('oneTimeProducts:batchUpdate', { requests });
   const after = await inventory(send);
+  await snapshot('after', after);
   requireValue(Array.isArray(result.oneTimeProducts) && result.oneTimeProducts.length === missing.length &&
     missing.every((item, i) => result.oneTimeProducts[i]?.productId === item.productId) &&
     after.every((row, i) => row.state === (before[i].state === 'MISSING' ? 'DRAFT' : before[i].state)),
@@ -171,6 +184,9 @@ export async function catalog(args, { token, request = fetch, approved = false }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const result = await catalog(process.argv.slice(2), {
+      proof: currentProof,
+      save: (stage, rows) => process.env.RUNNER_TEMP && writeFile(
+        join(process.env.RUNNER_TEMP, 'subtitle-products-' + stage + '.json'), JSON.stringify(rows), {mode:0o600}),
       token: process.env.PLAY_ACCESS_TOKEN, approved: process.env.APPROVE_KR_ACTIVATION === 'true',
     });
     console.log(JSON.stringify(result, null, 2));

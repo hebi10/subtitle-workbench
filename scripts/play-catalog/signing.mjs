@@ -5,8 +5,7 @@ import { posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
-const version = 32;
-const endpoint = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.haebi.subtitle/generatedApks/' + version;
+const packageName = 'com.haebi.subtitle';
 
 class SigningError extends Error {}
 
@@ -73,9 +72,15 @@ function fingerprints(stdout, expected) {
 }
 
 export async function signing(args, {
-  token, temp, sdk, request = fetch, list = readdir, write = writeFile, run = promisify(execFile),
+  token, temp, sdk, reference, inspect = promisify(execFile), request = fetch, list = readdir, write = writeFile, run = promisify(execFile),
 } = {}) {
-  requireValue(args.length === 0, 'INVALID_ARGUMENTS');
+  const [version, purpose] = args;
+  requireValue(args.length === 2 && /^[1-9][0-9]{0,9}$/.test(version) &&
+    Number(version) <= 2100000000 && ['reference','deployed'].includes(purpose), 'INVALID_ARGUMENTS');
+  const expected = (reference || '').replaceAll(':','').toLowerCase();
+  requireValue(purpose !== 'deployed' || /^[0-9a-f]{64}$/.test(expected), 'REFERENCE_REQUIRED');
+  const endpoint = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/' + packageName +
+    '/generatedApks/' + version;
   requireValue(typeof token === 'string' && token.length && !/\s/.test(token), 'AUTH_REQUIRED');
   requireValue([temp, sdk].every(dir => typeof dir === 'string' && posix.isAbsolute(dir) &&
     dir !== '/' && posix.normalize(dir) === dir), 'RUNNER_REQUIRED');
@@ -114,7 +119,15 @@ export async function signing(args, {
       shell: false, timeout: 120_000, encoding: 'utf8',
       env: { PATH: process.env.PATH, JAVA_HOME: process.env.JAVA_HOME, LANG: 'C' },
     });
-    return fingerprints(stdout, hash);
+    const cert = fingerprints(stdout, hash);
+    requireValue(purpose !== 'deployed' || expected === hash, 'REFERENCE_MISMATCH');
+    stage = 'MANIFEST';
+    const manifest = await inspect(posix.join(tools, latest, 'aapt'), ['dump', 'badging', path], {
+      shell: false, timeout: 30000, encoding: 'utf8', env: {PATH: process.env.PATH, LANG: 'C'},
+    });
+    const match = /^package: name='([^']+)' versionCode='([0-9]+)'/m.exec(manifest.stdout);
+    requireValue(match && match[1] === packageName && match[2] === version, 'MANIFEST_MISMATCH');
+    return {packageName, versionCode:Number(version), purpose, ...cert};
   } catch (error) {
     if (error instanceof SigningError) throw error;
     throw new SigningError(stage + '_FAILED');
@@ -124,7 +137,7 @@ export async function signing(args, {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const result = await signing(process.argv.slice(2), {
-      token: process.env.PLAY_ACCESS_TOKEN, temp: process.env.RUNNER_TEMP,
+      reference: process.env.PLAY_SIGNING_SHA256, token: process.env.PLAY_ACCESS_TOKEN, temp: process.env.RUNNER_TEMP,
       sdk: process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT,
     });
     console.log(JSON.stringify(result));

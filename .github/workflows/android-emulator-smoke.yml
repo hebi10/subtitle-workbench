@@ -123,12 +123,7 @@ jobs:
             ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            mkdir -p ../output/subtitle-time
-            adb shell am instrument -w -e class com.haebi.subtitle.PaidAdmissionDeviceTest com.haebi.subtitle.test/androidx.test.runner.AndroidJUnitRunner > ../output/subtitle-time/paid.log
-            cat ../output/subtitle-time/paid.log
-            grep -q 'OK (3 tests)' ../output/subtitle-time/paid.log
-            adb pull /sdcard/Android/data/com.haebi.subtitle/files/editorial-5a-webview/time-account.png ../output/subtitle-time/
-            adb pull /sdcard/Android/data/com.haebi.subtitle/files/editorial-5a-webview/time-import.png ../output/subtitle-time/
+            python3 ../scripts/release/time_captures.py ../output/subtitle-time
       - name: Recheck frozen main after device QA
         env:
           GH_TOKEN: ${{ github.token }}
