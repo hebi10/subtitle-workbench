@@ -451,6 +451,9 @@ test('SW-038 never fabricates a missing price or stale balance and blocks a repe
     await readyButton(page, 'timeRetry', '다시 확인');
     assert.equal(await page.locator('#timeConfirm').isDisabled(), true);
     assert.equal(await page.locator('#timePlus').isDisabled(), true);
+    assert.match(await page.locator('#timeDialogStatus').innerText(), /다시 결제하지 마세요.*잔액/);
+    await page.locator('#timeRetry').click();
+    await readyButton(page, 'timeRetry', '다시 확인');
     assert.equal((await calls(page, 'timeBuy')).length, 1);
     // A release or a top-up on a different device cannot confirm this transaction.
     await page.evaluate(() => {
@@ -470,6 +473,30 @@ test('SW-038 never fabricates a missing price or stale balance and blocks a repe
     await page.locator('#timeTopUp').click();
     await readyButton(page, 'timeConfirm', '잔액 다시 확인');
     assert.equal((await calls(page, 'timeBuy')).length, 1);
+  });
+});
+
+test('SW-038 on return a pending purchase can refresh without paying a second time', { skip: !enabled }, async () => {
+  await withMock(async page => {
+    await paidPage(page);
+    await page.locator('#navSettings').click();
+    await page.locator('#timeLogin').click();
+    await readyButton(page, 'timeRefresh', '새로고침');
+    await page.evaluate(() => {
+      Object.assign(window.mockNative.timeAccount, { pending: true, message: 'Google Play 확인 중' });
+      window.nativeEvent({ type: 'timeChanged' });
+    });
+    await page.waitForFunction(() => document.getElementById('timeAccountMessage').textContent.includes('다시 결제하지 마세요'));
+    assert.equal(await page.locator('#timeTopUp').isDisabled(), true);
+    assert.match(await page.locator('#timeAccountMessage').innerText(), /Google Play 확인 중/);
+    await page.evaluate(() => {
+      Object.assign(window.mockNative.timeAccount, { pending: false, message: '', availableMinutes: 30, receiptRevision: 1 });
+    });
+    await page.locator('#timeRefresh').click();
+    await page.waitForFunction(() => document.getElementById('timeBalance').textContent === '30분');
+    assert.equal(await page.locator('#timeTopUp').isEnabled(), true);
+    assert.equal((await calls(page, 'timeBuy')).length, 0);
+    assert.doesNotMatch(await page.locator('#timeAccountMessage').innerText(), /다시 결제하지/);
   });
 });
 
